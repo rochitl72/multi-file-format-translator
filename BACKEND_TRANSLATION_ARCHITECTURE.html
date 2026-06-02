@@ -1,0 +1,1099 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Bhashini Backend — Per-Format Translation Architecture</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --bg-2: #f7f8fa;
+    --panel: #ffffff;
+    --panel-2: #f9fafb;
+    --line: #e2e6ec;
+    --line-strong: #cdd3dc;
+    --text: #1a2233;
+    --muted: #5b6473;
+    --accent: #1f3a8a;
+    --accent-soft: #eef2fb;
+    --good: #0f766e;
+    --bad: #b91c1c;
+    --warn: #b45309;
+    --code-bg: #f4f6f9;
+    --code-text: #1f2937;
+    --code-border: #e2e6ec;
+    --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.06);
+    --shadow-soft: 0 1px 2px rgba(15, 23, 42, 0.03);
+    /* lane accent colors — muted, formal */
+    --c-csv: #b45309;
+    --c-tsv: #92400e;
+    --c-json: #1e40af;
+    --c-html: #6d28d9;
+    --c-md: #047857;
+    --c-txt: #475569;
+    --c-tex: #9d174d;
+    --c-jsx: #a16207;
+    --c-pdf: #b91c1c;
+    /* soft pastel tints (background) + edges (border) per lane */
+    --c-csv-tint: #fdf4e6;   --c-csv-edge: #f1d9a8;
+    --c-tsv-tint: #fbeed2;   --c-tsv-edge: #ebc88f;
+    --c-json-tint: #eaf1fb;  --c-json-edge: #c2d4f1;
+    --c-html-tint: #f3ecfb;  --c-html-edge: #d8c4f3;
+    --c-md-tint:   #e6f4ed;  --c-md-edge:   #b9e0cb;
+    --c-txt-tint:  #eef1f6;  --c-txt-edge:  #ccd3df;
+    --c-tex-tint:  #fbe9f1;  --c-tex-edge:  #f0c0d3;
+    --c-jsx-tint:  #fbf3dc;  --c-jsx-edge:  #ebd591;
+    --c-pdf-tint:  #fbe7e7;  --c-pdf-edge:  #f2bcbc;
+    --c-navy-tint: #eef2fb;  --c-navy-edge: #cfd8ec;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, Inter, "Helvetica Neue", Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  header {
+    padding: 32px 32px 18px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg);
+  }
+  header h1 {
+    margin: 0 0 8px;
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: -0.1px;
+    color: var(--text);
+  }
+  header p {
+    margin: 6px 0 0;
+    color: var(--muted);
+    max-width: 1100px;
+    line-height: 1.6;
+    font-size: 14px;
+  }
+  main { padding: 22px 28px 60px; }
+  section { margin: 28px 0 16px; }
+  h2.section-title {
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 1.6px;
+    color: var(--muted);
+    margin: 0 0 14px;
+    border-left: 3px solid var(--accent);
+    padding-left: 10px;
+  }
+  .row { display: flex; gap: 14px; flex-wrap: wrap; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 16px 18px;
+    box-shadow: var(--shadow);
+  }
+  .card h3 {
+    margin: 0 0 6px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--accent);
+  }
+  .card .file {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .card p {
+    margin: 8px 0 0;
+    line-height: 1.55;
+    color: var(--text);
+    font-size: 13px;
+  }
+  .pill {
+    display: inline-block;
+    padding: 2px 9px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 500;
+    background: #eef1f6;
+    color: #1f2937;
+    border: 1px solid #dde2eb;
+    margin: 2px 4px 2px 0;
+    line-height: 1.5;
+  }
+  .pill.pkg { background: #eef2fb; color: #1e3a8a; border: 1px solid #cfd8ec; }
+  .pill.skip { background: #fdecec; color: #991b1b; border: 1px solid #f4c7c7; }
+  .pill.keep { background: #e6f4ee; color: #065f46; border: 1px solid #c4e3d4; }
+  .pill.heur { background: #f0ecf9; color: #5b21b6; border: 1px solid #d9cdef; }
+  .pill.tag { background: #eef1f6; color: #1f2937; border: 1px solid #dde2eb; }
+
+  /* top pipeline */
+  .pipe-top { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px; }
+  .arrow {
+    display: flex; align-items: center; justify-content: center;
+    color: var(--muted); font-size: 20px;
+  }
+
+  /* swimlane grid */
+  .lanes {
+    display: grid;
+    grid-template-columns: repeat(9, minmax(280px, 1fr));
+    gap: 14px;
+    overflow-x: auto;
+    padding-bottom: 8px;
+  }
+  .lane {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-top: 3px solid var(--accent);
+    border-radius: 8px;
+    padding: 12px 14px 16px;
+    box-shadow: var(--shadow-soft);
+    min-height: 100%;
+  }
+  .lane h3 {
+    margin: 4px 0 6px;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: 0;
+  }
+  .lane .ext {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .lane .step {
+    margin-top: 12px;
+    padding: 10px 12px;
+    background: #ffffff;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    box-shadow: var(--shadow-soft);
+  }
+  .lane .step .label {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 1.4px;
+    color: var(--muted);
+    text-transform: uppercase;
+    margin-bottom: 6px;
+  }
+  .lane .step .body { font-size: 12.5px; line-height: 1.55; color: var(--text); }
+  .lane .file {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 10.5px; color: var(--muted);
+    word-break: break-all;
+  }
+  code, .lane code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background: var(--code-bg);
+    padding: 1px 5px;
+    border-radius: 3px;
+    font-size: 11.5px;
+    color: var(--code-text);
+    border: 1px solid var(--code-border);
+  }
+  /* per-lane tints, edges, and accent bars */
+  .lane.csv  { background: var(--c-csv-tint);  border-color: var(--c-csv-edge);  border-top-color: var(--c-csv);  }
+  .lane.tsv  { background: var(--c-tsv-tint);  border-color: var(--c-tsv-edge);  border-top-color: var(--c-tsv);  }
+  .lane.json { background: var(--c-json-tint); border-color: var(--c-json-edge); border-top-color: var(--c-json); }
+  .lane.html { background: var(--c-html-tint); border-color: var(--c-html-edge); border-top-color: var(--c-html); }
+  .lane.md   { background: var(--c-md-tint);   border-color: var(--c-md-edge);   border-top-color: var(--c-md);   }
+  .lane.txt  { background: var(--c-txt-tint);  border-color: var(--c-txt-edge);  border-top-color: var(--c-txt);  }
+  .lane.tex  { background: var(--c-tex-tint);  border-color: var(--c-tex-edge);  border-top-color: var(--c-tex);  }
+  .lane.jsx  { background: var(--c-jsx-tint);  border-color: var(--c-jsx-edge);  border-top-color: var(--c-jsx);  }
+  .lane.pdf  { background: var(--c-pdf-tint);  border-color: var(--c-pdf-edge);  border-top-color: var(--c-pdf);  }
+
+  .lane.csv  h3 { color: var(--c-csv); }
+  .lane.tsv  h3 { color: var(--c-tsv); }
+  .lane.json h3 { color: var(--c-json); }
+  .lane.html h3 { color: var(--c-html); }
+  .lane.md   h3 { color: var(--c-md); }
+  .lane.txt  h3 { color: var(--c-txt); }
+  .lane.tex  h3 { color: var(--c-tex); }
+  .lane.jsx  h3 { color: var(--c-jsx); }
+  .lane.pdf  h3 { color: var(--c-pdf); }
+
+  /* per-lane label tinting (the small caps "Step 5 · extract()" header inside each step) */
+  .lane.csv  .step .label { color: var(--c-csv); }
+  .lane.tsv  .step .label { color: var(--c-tsv); }
+  .lane.json .step .label { color: var(--c-json); }
+  .lane.html .step .label { color: var(--c-html); }
+  .lane.md   .step .label { color: var(--c-md); }
+  .lane.txt  .step .label { color: var(--c-txt); }
+  .lane.tex  .step .label { color: var(--c-tex); }
+  .lane.jsx  .step .label { color: var(--c-jsx); }
+  .lane.pdf  .step .label { color: var(--c-pdf); }
+
+  /* shared bus */
+  .shared-bus {
+    margin-top: 14px;
+    background: var(--c-navy-tint);
+    border: 1px solid var(--c-navy-edge);
+    border-radius: 8px;
+    padding: 16px 18px;
+    display: grid;
+    grid-template-columns: 1.4fr 1fr 1fr;
+    gap: 16px;
+  }
+  .shared-bus .col h4 {
+    margin: 0 0 6px;
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+  }
+  .shared-bus .col p { margin: 4px 0; font-size: 13px; color: var(--text); line-height: 1.55; }
+  .shared-bus .col .file { font-size: 11.5px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+  /* legend */
+  .legend {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 12px;
+    margin-top: 8px;
+  }
+  .legend .item {
+    display: flex; gap: 10px; align-items: flex-start;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-left: 4px solid var(--accent);
+    border-radius: 8px;
+    padding: 12px 14px;
+    box-shadow: var(--shadow-soft);
+  }
+  .legend .item.csv  { background: var(--c-csv-tint);  border-color: var(--c-csv-edge);  border-left-color: var(--c-csv);  }
+  .legend .item.tsv  { background: var(--c-tsv-tint);  border-color: var(--c-tsv-edge);  border-left-color: var(--c-tsv);  }
+  .legend .item.json { background: var(--c-json-tint); border-color: var(--c-json-edge); border-left-color: var(--c-json); }
+  .legend .item.html { background: var(--c-html-tint); border-color: var(--c-html-edge); border-left-color: var(--c-html); }
+  .legend .item.md   { background: var(--c-md-tint);   border-color: var(--c-md-edge);   border-left-color: var(--c-md);   }
+  .legend .item.txt  { background: var(--c-txt-tint);  border-color: var(--c-txt-edge);  border-left-color: var(--c-txt);  }
+  .legend .item.tex  { background: var(--c-tex-tint);  border-color: var(--c-tex-edge);  border-left-color: var(--c-tex);  }
+  .legend .item.jsx  { background: var(--c-jsx-tint);  border-color: var(--c-jsx-edge);  border-left-color: var(--c-jsx);  }
+  .legend .item.pdf  { background: var(--c-pdf-tint);  border-color: var(--c-pdf-edge);  border-left-color: var(--c-pdf);  }
+  .legend .swatch {
+    width: 12px; height: 12px; border-radius: 3px; flex: none; margin-top: 4px;
+    background: var(--muted);
+    box-shadow: 0 0 0 2px rgba(255,255,255,0.85);
+  }
+  .legend .item p { margin: 0; font-size: 12.5px; color: var(--text); line-height: 1.55; }
+  .legend .item.csv  p b { color: var(--c-csv); }
+  .legend .item.tsv  p b { color: var(--c-tsv); }
+  .legend .item.json p b { color: var(--c-json); }
+  .legend .item.html p b { color: var(--c-html); }
+  .legend .item.md   p b { color: var(--c-md); }
+  .legend .item.txt  p b { color: var(--c-txt); }
+  .legend .item.tex  p b { color: var(--c-tex); }
+  .legend .item.jsx  p b { color: var(--c-jsx); }
+  .legend .item.pdf  p b { color: var(--c-pdf); }
+  .legend .item p b { color: var(--accent); font-weight: 600; }
+
+  /* footer */
+  footer {
+    margin-top: 24px;
+    padding: 18px 28px 36px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.7;
+    border-top: 1px solid var(--line);
+    background: var(--bg-2);
+  }
+  .pkg-table {
+    display: grid;
+    grid-template-columns: 240px 1fr;
+    gap: 8px 22px;
+    margin-top: 8px;
+    font-size: 13px;
+    line-height: 1.55;
+  }
+  .pkg-table .k {
+    color: var(--accent);
+    font-family: ui-monospace, monospace;
+    font-size: 12px;
+  }
+  .pkg-table .v { color: var(--text); }
+
+  /* arrow chain at top */
+  .pipe-chain {
+    display: grid;
+    grid-template-columns: auto 30px auto 30px auto 30px auto;
+    align-items: stretch;
+    gap: 0;
+  }
+  .pipe-chain .node {
+    background: var(--c-navy-tint);
+    border: 1px solid var(--c-navy-edge);
+    border-left: 3px solid var(--accent);
+    border-radius: 8px;
+    padding: 12px 16px;
+    box-shadow: var(--shadow-soft);
+  }
+  .pipe-chain .node .h {
+    color: var(--accent);
+    font-weight: 600;
+    font-size: 13px;
+  }
+  .pipe-chain .node .f {
+    color: var(--muted);
+    font-size: 11px;
+    font-family: ui-monospace, monospace;
+    margin-top: 2px;
+  }
+  .pipe-chain .node .b {
+    font-size: 12.5px;
+    margin-top: 8px;
+    line-height: 1.55;
+    color: var(--text);
+  }
+  .pipe-chain .arrow-cell {
+    display: flex; align-items: center; justify-content: center;
+    color: var(--line-strong); font-size: 22px;
+  }
+
+  /* per-format bottom-bar shared bus */
+  .shared-down {
+    margin-top: 16px;
+    background: var(--c-navy-tint);
+    border: 1px solid var(--c-navy-edge);
+    border-radius: 8px;
+    padding: 18px 20px;
+  }
+  .shared-down .card {
+    background: #ffffff;
+    border-color: var(--c-navy-edge);
+  }
+  .shared-down h4 {
+    margin: 0 0 12px;
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 1.2px;
+    text-transform: uppercase;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  .grid-2 {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 14px;
+  }
+  .grid-3 {
+    display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px;
+  }
+
+  ul, ol { color: var(--text); }
+  b { color: var(--text); font-weight: 600; }
+
+  @media (max-width: 1100px) {
+    .pipe-chain { grid-template-columns: 1fr; }
+    .pipe-chain .arrow-cell { transform: rotate(90deg); padding: 6px 0; }
+    .shared-bus, .grid-2, .grid-3 { grid-template-columns: 1fr; }
+  }
+  @media print {
+    html, body { background: #ffffff; }
+    .lanes { overflow-x: visible; grid-template-columns: repeat(3, 1fr); }
+    .card, .lane, .pipe-chain .node { box-shadow: none; break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Bhashini Backend — Per-Format Translation Architecture</h1>
+  <p>
+    Single-page, function-level &amp; file-level workflow for the backend pipeline at
+    <code>backend/bhashini_translate/</code>. Every supported input format is shown side-by-side
+    so you can see exactly which packages, heuristics and skip-rules each driver uses to
+    extract <b>only the human-readable content</b>, leaving syntax / code / structure
+    untouched, before the same NMT model translates and the same driver rebuilds the file.
+  </p>
+</header>
+
+<main>
+
+<!-- ============================================================== -->
+<!-- TOP PIPELINE: Entry → Pipeline → Format Registry → Driver       -->
+<!-- ============================================================== -->
+<section>
+  <h2 class="section-title">1 · Shared entry &amp; orchestration (runs for every input)</h2>
+
+  <div class="pipe-chain">
+    <div class="node">
+      <div class="h">Step 1 · Entry point</div>
+      <div class="f">backend/app.py · backend/bhashini_translate/cli.py</div>
+      <div class="b">
+        HTTP <code>POST /api/jobs</code> (multipart) or <code>POST /api/translate/json</code>
+        (paste). Worker thread <code>_run_translation_job()</code> calls
+        <code>translate_file()</code>. CLI <code>translate_file</code> /
+        <code>translate_directory</code> uses the same call.
+      </div>
+    </div>
+    <div class="arrow-cell">→</div>
+    <div class="node">
+      <div class="h">Step 2 · Orchestration</div>
+      <div class="f">backend/bhashini_translate/pipeline.py</div>
+      <div class="b">
+        <code>translate_file()</code>:
+        <code>get_handler(path)</code> → <code>_extract_kwargs()</code> →
+        <code>handler.extract()</code> → <code>translator.translate()</code> →
+        2nd <code>handler.extract()</code> (fresh ctx) →
+        inject <code>target_lang</code> &amp; <code>pdf_opts</code> when
+        <code>handler.needs_target_lang</code> →
+        <code>handler.rebuild()</code> → write to disk.
+      </div>
+    </div>
+    <div class="arrow-cell">→</div>
+    <div class="node">
+      <div class="h">Step 3 · Language normalization</div>
+      <div class="f">backend/bhashini_translate/languages.py · iiith_onemtbig.py</div>
+      <div class="b">
+        <code>normalize_lang()</code> turns <code>"Hindi"</code> /
+        <code>"hin_Deva"</code> / <code>"hi"</code> into canonical ISO
+        (<code>hi</code>). <code>onemt_lang_key()</code> +
+        <code>assert_onemt_supports()</code> map ISO → IIITH onemtbig key
+        (e.g. <code>hin_Deva</code>).
+      </div>
+    </div>
+    <div class="arrow-cell">→</div>
+    <div class="node">
+      <div class="h">Step 4 · Format registry</div>
+      <div class="f">backend/bhashini_translate/format_registry.py</div>
+      <div class="b">
+        Import-time side effect:
+        <code>file_formats/__init__.py</code> imports each format module which
+        calls <code>register(Handler())</code>.
+        <code>get_handler(path)</code> looks up by extension and returns the
+        <code>BaseHandler</code> instance whose contract is
+        <code>extract → rebuild</code>.
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================== -->
+<!-- PER-FORMAT SWIM LANES                                          -->
+<!-- ============================================================== -->
+<section>
+  <h2 class="section-title">2 · Per-format extract / rebuild lanes (each lane is one driver class)</h2>
+  <div class="lanes">
+
+    <!-- ===== CSV ===== -->
+    <div class="lane csv">
+      <h3>CSV</h3>
+      <div class="ext">.csv · CsvHandler · file_formats/csv.py + tabular_common.py</div>
+      <div class="step">
+        <div class="label">Step 5 · extract()</div>
+        <div class="body">
+          Open with <code>csv.reader(delimiter=",")</code>, take row 0 as header.
+          If <code>columns=[…]</code> passed: only those columns. Otherwise
+          <code>detect_text_columns()</code> samples first 50 rows and keeps a
+          column iff ≥¼ cells satisfy <code>_looks_like_text()</code>.<br/>
+          Build <code>segments</code> from translatable cells; <code>plan</code>
+          stores <code>(row_index, col_index)</code> for rebuild.
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Skip heuristics — <code>_looks_like_text()</code></div>
+        <div class="body">
+          <span class="pill skip">_NUM_RE</span>
+          <span class="pill skip">_DATE_RE (ISO)</span>
+          <span class="pill skip">_URL_RE</span>
+          <span class="pill skip">_EMAIL_RE</span>
+          <span class="pill skip">_UUID_RE</span>
+          <span class="pill skip">_BOOL set</span>
+          <span class="pill skip">_ID_RE (ALL_CAPS / SKU)</span>
+          <span class="pill keep">≥3 contiguous letters or any whitespace</span>
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Step 8 · rebuild()</div>
+        <div class="body">
+          Mutate <code>rows[ri][ci] = translated</code>. Write CSV with
+          <code>csv.writer(delimiter=",", lineterminator="\n")</code>.
+          Header preserved verbatim, all non-text columns untouched.
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Packages</div>
+        <span class="pill pkg">stdlib · csv</span>
+        <span class="pill pkg">stdlib · re</span>
+        <span class="pill pkg">stdlib · io</span>
+      </div>
+    </div>
+
+    <!-- ===== TSV ===== -->
+    <div class="lane tsv">
+      <h3>TSV</h3>
+      <div class="ext">.tsv · TsvHandler · file_formats/tsv.py + tabular_common.py</div>
+      <div class="step">
+        <div class="label">Step 5 · extract()</div>
+        <div class="body">
+          Same class as CSV with <code>delimiter="\t"</code>. Reuses
+          <code>TabularHandler.extract()</code> from
+          <code>tabular_common.py</code> — no separate logic.
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Skip heuristics</div>
+        <div class="body">Identical to CSV (<code>_looks_like_text()</code>).</div>
+      </div>
+      <div class="step">
+        <div class="label">Step 8 · rebuild()</div>
+        <div class="body">
+          <code>csv.writer(delimiter="\t")</code> rewrites with tab delimiter
+          preserved.
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Packages</div>
+        <span class="pill pkg">stdlib · csv</span>
+        <span class="pill pkg">stdlib · re</span>
+      </div>
+    </div>
+
+    <!-- ===== JSON ===== -->
+    <div class="lane json">
+      <h3>JSON</h3>
+      <div class="ext">.json · JsonHandler · file_formats/json_format.py</div>
+      <div class="step">
+        <div class="label">Step 5 · extract()</div>
+        <div class="body">
+          Parse with <code>json.loads()</code> → deepcopy root. Run DFS
+          <code>_walk_strings(node, path, segments, paths)</code>:
+          collect <b>only</b> string leaves where
+          <code>_looks_like_text()</code> is true (reuses CSV heuristics).<br/>
+          Optional <code>json_keys=[…]</code> → <code>_walk_filtered_roots()</code>
+          restricts traversal to chosen top-level object keys.
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">What is preserved</div>
+        <div class="body">
+          <span class="pill keep">All keys (object property names)</span>
+          <span class="pill keep">Numbers, booleans, null</span>
+          <span class="pill keep">Tree shape / order</span>
+          <span class="pill skip">URLs / emails / UUIDs / IDs / dates</span>
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Step 8 · rebuild()</div>
+        <div class="body">
+          Deepcopy root again, then for every <code>(path, translated)</code>
+          call <code>_set_at(root, path, translated)</code>. Serialize with
+          <code>json.dumps(root, ensure_ascii=False, indent=2)</code>
+          (Unicode preserved for Indic output).
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Packages</div>
+        <span class="pill pkg">stdlib · json</span>
+        <span class="pill pkg">stdlib · copy</span>
+      </div>
+    </div>
+
+    <!-- ===== HTML/HTM/XHTML ===== -->
+    <div class="lane html">
+      <h3>HTML / HTM / XHTML</h3>
+      <div class="ext">.html .htm .xhtml · HtmlMarkupHandler · file_formats/html_document.py</div>
+      <div class="step">
+        <div class="label">Step 5 · extract()</div>
+        <div class="body">
+          Parse with <code>BeautifulSoup(html, "lxml")</code>. Walk every text
+          node via <code>soup.find_all(string=True)</code>; for each, look at
+          <code>node.parents</code> chain — if any ancestor name is in
+          <code>SKIP_TAGS</code>, drop the node.<br/>
+          Then for each tag, copy values from
+          <code>TRANSLATABLE_ATTRS</code>. Also: <code>&lt;input type="submit|button|reset"&gt;</code>
+          <code>value</code>, and <code>&lt;meta name="description|keywords"&gt;</code>
+          <code>content</code>.<br/>
+          <code>plan</code> = list of <code>("text", node, None)</code> /
+          <code>("attr", tag, attr_name)</code>.
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Never translated</div>
+        <div class="body">
+          <span class="pill skip">script · style · code · pre</span>
+          <span class="pill skip">kbd · samp · var · noscript · template</span>
+          <span class="pill skip">HTML comments / Doctype / CDATA / PI</span>
+          <span class="pill skip">Tag names &amp; non-whitelisted attrs</span>
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Translated attrs (whitelist)</div>
+        <div class="body">
+          <span class="pill keep">alt · title · placeholder</span>
+          <span class="pill keep">aria-label · aria-placeholder</span>
+          <span class="pill keep">aria-description · aria-roledescription</span>
+          <span class="pill keep">summary</span>
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Step 8 · rebuild()</div>
+        <div class="body">
+          For each plan entry: text nodes → <code>NavigableString</code>
+          replacement that preserves original leading/trailing whitespace; attr
+          entries → <code>tag[attr] = translated</code>. Final
+          <code>str(soup)</code>.
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Packages</div>
+        <span class="pill pkg">beautifulsoup4 (bs4)</span>
+        <span class="pill pkg">lxml</span>
+      </div>
+    </div>
+
+    <!-- ===== Markdown ===== -->
+    <div class="lane md">
+      <h3>Markdown</h3>
+      <div class="ext">.md · MarkdownHandler · file_formats/markdown.py + line_text_common.py</div>
+      <div class="step">
+        <div class="label">Step 5 · extract()</div>
+        <div class="body">
+          Read with <code>splitlines(keepends=True)</code>. Walk lines with a
+          state machine:
+          <ul style="margin:6px 0 0 16px; padding:0;">
+            <li>If <code>stripped</code> starts with <code>```</code> or
+              <code>~~~</code> → enter <i>fenced code block</i>; skip until matching fence.</li>
+            <li>Else if line starts with 4 spaces or <code>\t</code> →
+              indented code block, skip.</li>
+            <li>Else if non-empty → record <code>(line_index, original_line)</code>
+              in plan and add stripped text to segments.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Skip rules</div>
+        <div class="body">
+          <span class="pill skip">Fenced ``` / ~~~ blocks (incl. fences)</span>
+          <span class="pill skip">Indented (4-space / tab) code</span>
+          <span class="pill keep">Headings · paragraphs · list items · quotes</span>
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Step 8 · rebuild()</div>
+        <div class="body">
+          Inherited from <code>LineBasedTextHandler.rebuild()</code>: rewrites
+          only the planned lines, preserving each line's leading whitespace and
+          line-endings (so list markers <code>- </code>, headings <code>## </code>,
+          etc. stay intact).
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Packages</div>
+        <span class="pill pkg">stdlib only</span>
+      </div>
+    </div>
+
+    <!-- ===== TXT ===== -->
+    <div class="lane txt">
+      <h3>Plain text</h3>
+      <div class="ext">.txt · TxtHandler · file_formats/txt.py + line_text_common.py</div>
+      <div class="step">
+        <div class="label">Step 5 · extract()</div>
+        <div class="body">
+          <code>LineBasedTextHandler.extract()</code>: every non-blank line
+          becomes a segment; blank lines are skipped.
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Step 8 · rebuild()</div>
+        <div class="body">
+          Replace each translated line in place; preserve leading whitespace
+          (indentation) and trailing newline characters; blank lines untouched.
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Packages</div>
+        <span class="pill pkg">stdlib only</span>
+      </div>
+    </div>
+
+    <!-- ===== TeX ===== -->
+    <div class="lane tex">
+      <h3>LaTeX</h3>
+      <div class="ext">.tex · TexHandler · file_formats/tex.py</div>
+      <div class="step">
+        <div class="label">Step 5 · extract()</div>
+        <div class="body">
+          Hand-rolled streaming parser (no full TeX engine). Walks each char,
+          maintains <code>env_stack</code>, <code>in_math</code>,
+          <code>pending_skip_groups</code>, and starts collecting plain text into
+          <code>buf</code>. <code>flush_buf()</code> turns each clean text run
+          into one segment; sensitive PII regions are split out and preserved
+          verbatim.
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Never translated</div>
+        <div class="body">
+          <span class="pill skip">Everything before <code>\begin{document}</code></span>
+          <span class="pill skip">Math: <code>$..$ $$..$$ \(..\) \[..\]</code></span>
+          <span class="pill skip"><code>verbatim · Verbatim · lstlisting · minted · comment</code></span>
+          <span class="pill skip"><code>equation · align · gather · multline · eqnarray · math · displaymath</code></span>
+          <span class="pill skip"><code>\href{URL}</code> 1st group · <code>\url</code> · <code>\includegraphics</code> · <code>\input</code> · <code>\include</code></span>
+          <span class="pill skip">Comments <code>% …</code></span>
+          <span class="pill skip">Optional blocks <code>[key=val,…]</code></span>
+          <span class="pill skip">Lengths <code>1pt 0.5em</code> (<code>_LATEX_MEASURE_RE</code>)</span>
+          <span class="pill skip">Single-token strings ≤3 chars</span>
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">PII preservation</div>
+        <div class="body">
+          <code>_SENSITIVE_RE</code> = <code>_EMAIL_RE | _PHONE_RE</code>
+          slices each plain run so emails/phones are never sent to the model;
+          they reappear byte-for-byte after rebuild.
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Step 8 · rebuild()</div>
+        <div class="body">
+          Replaces spans <i>highest-offset first</i> so byte indices stay valid;
+          preserves each span's original leading/trailing whitespace.
+          <code>_ensure_unicode_latex_preamble()</code> auto-injects a
+          <code>fontspec</code> + <code>\setmainfont{Noto Serif Tamil}</code> block
+          and disables conflicting Latin font packages whenever Indic Unicode
+          (<code>U+0900..U+0D7F</code>) is detected.
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Packages</div>
+        <span class="pill pkg">stdlib · re</span>
+        <span class="pill pkg">stdlib · dataclasses</span>
+      </div>
+    </div>
+
+    <!-- ===== JSX/TSX/JS/TS ===== -->
+    <div class="lane jsx">
+      <h3>JSX / TSX / JS / TS</h3>
+      <div class="ext">.jsx .tsx .js .ts · JsxSourceHandler · file_formats/jsx_common.py + tools/extract_jsx.js</div>
+      <div class="step">
+        <div class="label">Step 5 · extract() (Python side)</div>
+        <div class="body">
+          <code>_ensure_node()</code> verifies <code>node</code> on PATH, then
+          shells out:
+          <code>subprocess.run(["node", TOOLS_JSX_EXTRACTOR, path], …)</code>.
+          Reads JSON list of <code>{start, end, kind, value}</code> spans and
+          the source bytes; segments = stripped values.
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Babel AST (Node side)</div>
+        <div class="body">
+          <code>backend/tools/extract_jsx.js</code> uses
+          <code>@babel/parser</code> + <code>@babel/traverse</code> to walk the
+          AST. It only emits two kinds of nodes:
+          <ul style="margin:6px 0 0 16px; padding:0;">
+            <li><code>JSXText</code> — visible text between JSX tags.</li>
+            <li><code>StringLiteral</code> inside a whitelisted JSX attribute.</li>
+          </ul>
+          Whitelist: <span class="pill keep">alt · title · placeholder · label · summary</span>
+          <span class="pill keep">aria-label · aria-placeholder · aria-description · aria-roledescription</span>
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Never translated</div>
+        <div class="body">
+          <span class="pill skip">Identifiers · tag names</span>
+          <span class="pill skip">imports · exports</span>
+          <span class="pill skip">className · id · href · src · key · ref · style · data-* · on*</span>
+          <span class="pill skip">String literals outside JSX attribute position</span>
+          <span class="pill skip">Strings inside <code>{…}</code> expressions</span>
+          <span class="pill skip">Comments</span>
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Step 8 · rebuild()</div>
+        <div class="body">
+          Replace spans highest-offset-first.
+          <code>JSXText</code> → wrap translation with original
+          leading/trailing whitespace from source offsets.
+          <code>StringLiteral</code> → JSON-encode (so quotes/escapes are valid
+          JS) via <code>json.dumps(tr, ensure_ascii=False)</code>.
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Packages</div>
+        <span class="pill pkg">node + npm</span>
+        <span class="pill pkg">@babel/parser</span>
+        <span class="pill pkg">@babel/traverse</span>
+        <span class="pill pkg">stdlib · subprocess · json</span>
+      </div>
+    </div>
+
+    <!-- ===== PDF ===== -->
+    <div class="lane pdf">
+      <h3>PDF (binary)</h3>
+      <div class="ext">.pdf · PdfHandler · pdf/handler.py + pdf/inplace.py + pdf/reflow.py + pdf/font_mapping.py + fonts.py</div>
+      <div class="step">
+        <div class="label">Step 5 · extract() — fast path (born-digital)</div>
+        <div class="body">
+          <code>handler.PdfHandler.extract()</code> lazy-imports
+          <code>fitz</code> (PyMuPDF) and calls
+          <code>inplace.extract()</code>:
+          <ul style="margin:6px 0 0 16px; padding:0;">
+            <li><code>page.get_text("dict")</code> → blocks → lines → spans.</li>
+            <li>Sort blocks reading-order
+              (<code>_sort_blocks_reading_order</code>).</li>
+            <li>For each line: collect <code>bbox</code>, max font size, color,
+              flags, all source font names.</li>
+            <li><code>font_mapping.classify_source_fonts()</code> →
+              <code>(font_family ∈ {serif,sans,mono}, font_weight ∈
+              {regular,semibold,bold})</code>.</li>
+            <li><code>_infer_h_align()</code> + <code>_infer_v_center()</code>
+              guess alignment/centering from line vs block geometry (tables).</li>
+            <li>One segment = one PDF text line; <code>plan</code> stores all
+              the metadata above.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Step 5b · OCR / reflow path</div>
+        <div class="body">
+          When <code>ocr=True</code> and the PDF has no digital text,
+          <code>reflow.extract()</code> runs Tesseract via
+          <code>pytesseract.image_to_string()</code> on a 200 DPI
+          <code>page.get_pixmap()</code>, splits into paragraphs, and emits
+          one segment per paragraph (layout <b>not</b> preserved).
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Step 8 · rebuild() — inplace</div>
+        <div class="body">
+          <code>inplace.rebuild()</code> reopens the PDF, then per page:
+          <ol style="margin:6px 0 0 16px; padding:0;">
+            <li>Add a white redact annot on each line bbox and
+              <code>page.apply_redactions(images=NONE, graphics=NONE)</code> —
+              wipes <b>only</b> the original text, keeping figures/tables/rules.</li>
+            <li>For each line, look up
+              <code>fonts.pdf_font_for_style(target_lang, family, weight)</code>
+              (Noto / Mukta Malar / Latha / system Tamil UI; cached in
+              <code>~/.cache/bhashini-translate/fonts</code>).</li>
+            <li><code>_fit_write_line()</code>: Indic →
+              <code>_fit_write_line_htmlbox()</code>
+              (<code>page.insert_htmlbox()</code> + HarfBuzz Story for proper
+              shaping); other scripts →
+              <code>_fit_write_line_textwriter()</code>
+              (<code>fitz.TextWriter.fill_textbox()</code>) with shrink-to-fit
+              loop and per-language line-height (<code>_em_box_ratio()</code>,
+              Tamil RTL = <code>ur</code>).</li>
+          </ol>
+          Returns <code>doc.tobytes(deflate=True)</code>.
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Step 8b · rebuild() — reflow</div>
+        <div class="body">
+          New A4 pages via <code>fitz.TextWriter.fill_textbox()</code> with
+          <code>fitz.paper_rect("A4")</code>, <code>DEFAULT_LINE_HEIGHT=1.35</code>,
+          <code>TEXT_ALIGN_JUSTIFY</code>; font from
+          <code>fonts.font_for_iso(target_lang)</code>.
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Never touched</div>
+        <div class="body">
+          <span class="pill keep">Images, vector graphics, tables, rules</span>
+          <span class="pill keep">Page count &amp; page geometry</span>
+          <span class="pill keep">Color, alignment, weight per line</span>
+        </div>
+      </div>
+      <div class="step">
+        <div class="label">Packages</div>
+        <span class="pill pkg">PyMuPDF (fitz)</span>
+        <span class="pill pkg">HarfBuzz (via insert_htmlbox)</span>
+        <span class="pill pkg">pytesseract · Pillow (OCR only)</span>
+        <span class="pill pkg">Noto / Mukta Malar / Latha · system fonts</span>
+      </div>
+    </div>
+
+  </div><!-- /lanes -->
+</section>
+
+<!-- ============================================================== -->
+<!-- SHARED TRANSLATOR (after every extract)                         -->
+<!-- ============================================================== -->
+<section>
+  <h2 class="section-title">3 · Shared NMT translator (Step 6 — runs once per file, after extract)</h2>
+
+  <div class="shared-down">
+    <h4>backend/bhashini_translate/translator.py · backend/bhashini_translate/iiith_onemtbig.py</h4>
+    <div class="grid-3">
+      <div class="card">
+        <h3>6.1 · PII guard</h3>
+        <div class="file">translator.py · _pii_preserving_segments() / _pii_rebuild()</div>
+        <p>
+          <span class="pill heur">_EMAIL_RE</span>
+          <span class="pill heur">_PHONE_RE (≥ 8 digits)</span>
+          <span class="pill heur">_AADHAAR_RE (12 digits)</span>
+          <span class="pill heur">_PAN_RE (5L 4D 1L)</span>
+          combined into <code>_SENSITIVE_RE</code>.
+          Each input string is sliced into translatable fragments
+          <i>between</i> matches; the matches themselves bypass the model and
+          are spliced back during <code>_pii_rebuild()</code>.
+        </p>
+      </div>
+      <div class="card">
+        <h3>6.2 · Cache &amp; batching</h3>
+        <div class="file">translator.py · Translator.translate()</div>
+        <p>
+          Per-instance dict cache keyed by
+          <code>(src_iso, tgt_iso, source_text)</code> — repeated strings
+          (e.g. <code>"Submit"</code> across many React components) cost the
+          model exactly once. Cache lives across files so
+          <code>translate_directory()</code> is fast.
+          <code>iiith_onemtbig.split_into_sentence_chunks()</code> further
+          chunks long inputs at <code>।</code> / <code>.</code> boundaries
+          (≤5 sentences per chunk).
+        </p>
+      </div>
+      <div class="card">
+        <h3>6.3 · Model invocation</h3>
+        <div class="file">iiith_onemtbig.py · translator.py · bhashini_iiith-2/</div>
+        <p>
+          <span class="pill pkg">sentencepiece</span>
+          <span class="pill pkg">ctranslate2</span>
+          Tokenize each chunk with the bundled SentencePiece model
+          (<code>onemtbig_spm.model</code>); prepend the language-control
+          prefix
+          <code>"###Translate$$&lt;Family+SrcFlores&gt;-to-&lt;Family+TgtFlores&gt;### …"</code>
+          (<code>get_model_inputs()</code>); sub-word cap = 254 with sentence-end
+          re-split. Decode with
+          <code>ctranslate2.Translator.translate_iterable(beam_size=5,
+          replace_unknowns=True)</code>; <code>sp.decode(hypotheses[0])</code>;
+          re-join chunks with single spaces.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================== -->
+<!-- 7-8 second extract + rebuild + write                             -->
+<!-- ============================================================== -->
+<section>
+  <h2 class="section-title">4 · Second extract, rebuild and write (Steps 7 &amp; 8)</h2>
+  <div class="grid-3">
+    <div class="card">
+      <h3>Step 7 · Fresh context for rebuild</h3>
+      <div class="file">backend/bhashini_translate/pipeline.py</div>
+      <p>
+        After translation, <code>translate_file()</code> calls
+        <code>handler.extract()</code> a second time so PDF (and any other
+        format that mutates context during rebuild) gets a clean
+        <code>plan</code> for each target language. For drivers with
+        <code>needs_target_lang=True</code> (PDF) the pipeline injects
+        <code>ctx_for_lang["target_lang"] = tgt</code> and merges
+        <code>pdf_opts</code> (e.g. <code>pdf_fit ∈ {standard, gentle}</code>).
+      </p>
+    </div>
+    <div class="card">
+      <h3>Step 8 · rebuild() — string vs bytes</h3>
+      <div class="file">file_formats/&lt;driver&gt;.py · pdf/inplace.py · pdf/reflow.py</div>
+      <p>
+        Text drivers return <code>str</code> (CSV, TSV, JSON, HTML, MD, TXT,
+        TeX, JSX/TSX/JS/TS). PDF returns <code>bytes</code>
+        (<code>handler.binary = True</code>).
+      </p>
+    </div>
+    <div class="card">
+      <h3>Step 8.3 · Write output</h3>
+      <div class="file">backend/bhashini_translate/pipeline.py</div>
+      <p>
+        Single-file: <code>out_dir/&lt;lang&gt;/&lt;original_filename&gt;</code>.<br/>
+        Directory mode: <code>out_dir/&lt;lang&gt;/&lt;rel_path&gt;/…</code> and
+        unsupported files (CSS, images, binaries, …) are
+        <code>shutil.copy2()</code>-ed verbatim into each language tree so the
+        result is a working project mirror.
+      </p>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================== -->
+<!-- LEGEND / INDEX                                                  -->
+<!-- ============================================================== -->
+<section>
+  <h2 class="section-title">5 · Legend</h2>
+  <div class="legend">
+    <div class="item csv"><div class="swatch" style="background: var(--c-csv)"></div>
+      <p><b>CSV / TSV</b> — column-detection heuristic (<code>_looks_like_text</code>)
+      decides which columns to translate; numbers, dates, URLs, IDs, booleans, UUIDs are kept verbatim.</p>
+    </div>
+    <div class="item json"><div class="swatch" style="background: var(--c-json)"></div>
+      <p><b>JSON</b> — DFS over the tree; only string leaves that look like
+      natural-language text are translated. Keys, numbers, booleans, structure preserved.</p>
+    </div>
+    <div class="item html"><div class="swatch" style="background: var(--c-html)"></div>
+      <p><b>HTML / HTM / XHTML</b> — DOM walk via <code>bs4 + lxml</code>;
+      <code>SKIP_TAGS</code> (script/style/code/pre/…) and an attribute whitelist define translation
+      surface. Tag names, comments, scripts are never sent to the model.</p>
+    </div>
+    <div class="item md"><div class="swatch" style="background: var(--c-md)"></div>
+      <p><b>Markdown</b> — line-by-line; fenced (<code>```</code> / <code>~~~</code>) and
+      indented (4-space / tab) code blocks are skipped; everything else is translated.</p>
+    </div>
+    <div class="item txt"><div class="swatch" style="background: var(--c-txt)"></div>
+      <p><b>TXT</b> — every non-blank line is one segment; line endings and
+      indentation are preserved.</p>
+    </div>
+    <div class="item tex"><div class="swatch" style="background: var(--c-tex)"></div>
+      <p><b>LaTeX</b> — character-level parser; preamble, math, verbatim/listings,
+      <code>\href / \url / \include</code> arguments, comments, length units are protected.
+      Auto-injects Unicode font block when Indic glyphs appear in output.</p>
+    </div>
+    <div class="item jsx"><div class="swatch" style="background: var(--c-jsx)"></div>
+      <p><b>JSX / TSX / JS / TS</b> — Babel AST (Node subprocess) emits only
+      <code>JSXText</code> + whitelisted JSX-attribute string literals; everything else
+      (identifiers, imports, expressions, handlers, classNames) is preserved.</p>
+    </div>
+    <div class="item pdf"><div class="swatch" style="background: var(--c-pdf)"></div>
+      <p><b>PDF</b> — PyMuPDF span-level read; per-line bbox + font metadata.
+      Rebuild redacts only the text inside each bbox and re-typesets the translation
+      with HarfBuzz (Indic) or TextWriter (Latin), keeping images/graphics/geometry intact.
+      Optional Tesseract OCR for scanned PDFs (reflow mode).</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================== -->
+<!-- PACKAGES SUMMARY                                                -->
+<!-- ============================================================== -->
+<section>
+  <h2 class="section-title">6 · Package &amp; tool index</h2>
+  <div class="card">
+    <div class="pkg-table">
+      <div class="k">stdlib · csv, re, io, json, copy, subprocess, dataclasses, pathlib</div><div class="v">CSV/TSV/JSON/MD/TXT/TeX/JSX drivers + orchestration.</div>
+      <div class="k">beautifulsoup4 (bs4)</div><div class="v">HTML/HTM/XHTML DOM walking and rebuild (<code>html_document.py</code>).</div>
+      <div class="k">lxml</div><div class="v">Parser used by BeautifulSoup for HTML/XHTML files.</div>
+      <div class="k">PyMuPDF (fitz)</div><div class="v">PDF read/redact/rebuild for both inplace and reflow modes.</div>
+      <div class="k">HarfBuzz (via fitz.insert_htmlbox)</div><div class="v">Complex-script shaping for Indic PDF output (Tamil/Devanagari conjuncts, Bengali jukta-akshars).</div>
+      <div class="k">pytesseract + Pillow</div><div class="v">Optional OCR path for scanned PDFs (<code>reflow.extract(ocr=True)</code>).</div>
+      <div class="k">sentencepiece</div><div class="v">Sub-word tokenizer for the IIITH onemtbig model (<code>onemtbig_spm.model</code>).</div>
+      <div class="k">ctranslate2</div><div class="v">Fast NMT decoder (<code>ct2_model/</code>); CPU or GPU via <code>BHASHINI_DEVICE</code>.</div>
+      <div class="k">node + @babel/parser + @babel/traverse</div><div class="v">JSX/TSX/JS/TS AST extractor (<code>backend/tools/extract_jsx.js</code>) — invoked via <code>subprocess.run</code>.</div>
+      <div class="k">Noto / Mukta Malar / Latha / system Tamil UI</div><div class="v">PDF-only font resolution (<code>backend/bhashini_translate/fonts.py</code>); cached at <code>~/.cache/bhashini-translate/fonts/</code>.</div>
+      <div class="k">FastAPI · Pydantic · uvicorn</div><div class="v">HTTP entry (<code>backend/app.py</code>).</div>
+      <div class="k">SQLite (stdlib)</div><div class="v">Job queue + dedupe (<code>var/backend/jobs.sqlite3</code>).</div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  Source of truth: <code>TRANSLATION_FLOW.md</code> +
+  <code>backend/bhashini_translate/format_registry.py</code> +
+  <code>backend/bhashini_translate/pipeline.py</code> +
+  <code>backend/bhashini_translate/translator.py</code> +
+  <code>backend/bhashini_translate/iiith_onemtbig.py</code> +
+  <code>backend/bhashini_translate/file_formats/*</code> +
+  <code>backend/bhashini_translate/pdf/{handler, inplace, reflow, font_mapping}.py</code> +
+  <code>backend/tools/extract_jsx.js</code>.
+</footer>
+
+</body>
+</html>

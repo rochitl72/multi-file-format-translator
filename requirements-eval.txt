@@ -1,0 +1,8 @@
+# Evaluation harness for IIITH onemtbig v1.0 (scripts/eval_onemtbig.py)
+# Install: pip install -r requirements.txt -r requirements-eval.txt
+
+datasets>=2.14.0
+sacrebleu>=2.3.0
+unbabel-comet>=2.2.0
+torch>=2.0.0
+pandas>=2.0.0

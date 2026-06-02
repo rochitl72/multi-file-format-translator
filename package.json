@@ -1,0 +1,10 @@
+{
+  "name": "bhashini-translator",
+  "private": true,
+  "description": "Monorepo root: run `npm run dev` to start FastAPI + Vite together.",
+  "scripts": {
+    "dev": "bash scripts/dev.sh",
+    "install:frontend": "npm install --prefix frontend",
+    "install:tools": "npm install --prefix backend/tools"
+  }
+}

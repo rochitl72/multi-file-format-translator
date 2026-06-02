@@ -1,0 +1,11 @@
+{
+  "name": "bhashini-jsx-extractor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Babel-based AST extractor for translatable strings in JSX/TSX/JS/TS.",
+  "dependencies": {
+    "@babel/parser": "^7.24.0",
+    "@babel/traverse": "^7.24.0",
+    "@babel/types": "^7.24.0"
+  }
+}

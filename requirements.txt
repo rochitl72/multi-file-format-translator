@@ -1,0 +1,22 @@
+# IIITH onemtbig inference (CTranslate2 + SentencePiece; weights under bhashini_iiith-2/)
+ctranslate2>=4.0
+sentencepiece>=0.2.0
+
+# File-format drivers (see backend/bhashini_translate/file_formats/*.py)
+beautifulsoup4>=4.12
+lxml>=5.0
+chardet>=5.2
+# PDF: born-digital extraction + reflowed PDF output (handles Indic shaping).
+PyMuPDF>=1.24
+# OCR fallback for scanned PDFs (`--ocr`). Needs system `tesseract` binary
+# plus `tesseract-ocr-<lang>` data packs for any Indic scripts you OCR.
+pytesseract>=0.3.10
+Pillow>=10.0
+
+# CLI / utilities
+tqdm>=4.66
+
+# Backend API (FastAPI)
+fastapi>=0.115
+uvicorn[standard]>=0.30
+python-multipart>=0.0.9

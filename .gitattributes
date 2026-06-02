@@ -1,0 +1,4 @@
+# Smaller onemtbig assets (model.bin is ~3.6 GB — download via download_models.py)
+bhashini_iiith-2/onemtbig/models/model_onemtbig/1/onemtbig_spm.model filter=lfs diff=lfs merge=lfs -text
+bhashini_iiith-2/onemtbig/models/model_onemtbig/1/ct2_model/shared_vocabulary.json filter=lfs diff=lfs merge=lfs -text
+bhashini_iiith-2/onemtbig/models/model_onemtbig/1/ct2_model/config.json filter=lfs diff=lfs merge=lfs -text

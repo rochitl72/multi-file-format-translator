@@ -1,0 +1,4 @@
+# Minimal deps for `download_models.py` in this folder.
+# For translation, use the repo root `requirements.txt` (ctranslate2, sentencepiece, …).
+requests
+tqdm

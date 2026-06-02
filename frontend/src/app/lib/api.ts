@@ -1,0 +1,133 @@
+export type ModelSize = "onemtbig";
+
+/** PDF-only job options (ignored for other formats on the server). */
+export type PdfJobOptions = {
+  pdfFit?: "standard" | "gentle";
+};
+
+export type TranslateFileArgs = {
+  file: File;
+  to: string;
+  modelSize: ModelSize;
+  from?: string;
+  pdfOptions?: PdfJobOptions;
+  /** PDF-only: OCR pages with no extractable text (scanned PDFs). */
+  ocr?: boolean;
+  /** PDF-only: use all 22 supported languages for OCR (slower, more robust). */
+  ocrAll?: boolean;
+  /** PDF-only: always OCR, ignoring any digital text. Use for legacy non-Unicode Indic fonts. */
+  forceOcr?: boolean;
+};
+
+export type TranslateFileResponse = {
+  t_ms: number;
+  out_path: string;
+  download_url: string;
+};
+
+export type TranslateProgress =
+  | { phase: "created"; job_id: string }
+  | {
+      phase: "poll";
+      job_id: string;
+      status: string;
+      elapsed_ms?: number;
+      queue_position?: number | null;
+    };
+
+function trimTrailingSlashes(s: string) {
+  return s.replace(/\/+$/, "");
+}
+
+/**
+ * Base URL for API requests (no trailing slash).
+ * In Vite dev, default to same-origin (`""`) so `/api/...` is proxied (see `vite.config.ts`) — no CORS.
+ * For production or `vite preview` against a remote API, set `VITE_API_BASE_URL` at build time.
+ * Fallback is direct localhost API (local static builds without a proxy).
+ */
+export function apiBaseUrl() {
+  const explicit = import.meta.env.VITE_API_BASE_URL;
+  if (typeof explicit === "string" && explicit.trim() !== "") {
+    return trimTrailingSlashes(explicit.trim());
+  }
+  if (import.meta.env.DEV) {
+    return "";
+  }
+  return "http://127.0.0.1:8001";
+}
+
+async function sleep(ms: number) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+export async function translateFile(
+  args: TranslateFileArgs,
+  onProgress?: (p: TranslateProgress) => void,
+): Promise<TranslateFileResponse> {
+  const api = apiBaseUrl();
+
+  const fd = new FormData();
+  fd.append("file", args.file);
+  fd.append("to", args.to);
+  fd.append("src", args.from ?? "en");
+  fd.append("model_size", args.modelSize);
+  const po = args.pdfOptions;
+  if (po?.pdfFit) {
+    fd.append("pdf_fit", po.pdfFit);
+  }
+  if (args.ocr) {
+    fd.append("ocr", "1");
+  }
+  if (args.ocrAll) {
+    fd.append("ocr_all", "1");
+  }
+  if (args.forceOcr) {
+    fd.append("force_ocr", "1");
+  }
+
+  const createResp = await fetch(`${api}/api/jobs`, {
+    method: "POST",
+    body: fd,
+  });
+  if (!createResp.ok) {
+    throw new Error(`Create job failed: ${createResp.status} ${await createResp.text()}`);
+  }
+  const { job_id } = (await createResp.json()) as { job_id: string };
+  onProgress?.({ phase: "created", job_id });
+
+  const started = Date.now();
+  const timeoutMs = 60 * 60 * 1000; // 60 minutes (large files on CPU can be slow)
+  const pollEveryMs = 750;
+
+  while (true) {
+    const st = await fetch(`${api}/api/jobs/${job_id}`);
+    if (!st.ok) {
+      throw new Error(`Job status failed: ${st.status} ${await st.text()}`);
+    }
+    const s = (await st.json()) as any;
+    onProgress?.({
+      phase: "poll",
+      job_id,
+      status: s.status,
+      elapsed_ms: s.elapsed_ms,
+      queue_position: s.queue_position,
+    });
+    if (s.status === "failed") {
+      throw new Error(s.error || "Job failed");
+    }
+    if (s.status === "succeeded") {
+      const download = `${api}${s.download_url}`;
+      return {
+        t_ms: s.t_ms ?? 0,
+        out_path: s.out_path ?? "",
+        download_url: download,
+      };
+    }
+
+    if (Date.now() - started > timeoutMs) {
+      throw new Error("Timed out waiting for translation job to finish.");
+    }
+    await sleep(pollEveryMs);
+  }
+}
+
