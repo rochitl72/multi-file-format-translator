@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { Download, Activity, LogOut } from 'lucide-react';
 import { motion } from 'motion/react';
@@ -11,11 +11,14 @@ import { apiBaseUrl, translateFile, UnauthorizedError } from '../lib/api';
 import type { TranslateProgress } from '../lib/api';
 import { progressLabel, translationProgressPercent, type ProgressPhase } from '../lib/translationProgress';
 import { useAuth } from '../lib/auth';
+import { RecentJobs } from '../components/RecentJobs';
 import type { ViewLocationState } from './ViewPage';
 
 export default function HomePage() {
   const navigate = useNavigate();
   const { user, setUser, signOut } = useAuth();
+  /** Bumped when a job ends so the history list reloads. */
+  const [historyKey, setHistoryKey] = useState(0);
   const [progressPhase, setProgressPhase] = useState<ProgressPhase>('idle');
   const [pollMeta, setPollMeta] = useState<{
     status?: string;
@@ -127,8 +130,15 @@ export default function HomePage() {
       setLastError(msg);
     } finally {
       setIsBusy(false);
+      setHistoryKey((k) => k + 1);
     }
   }
+
+  const languageName = useCallback(
+    (iso: string) => languages.find((l) => l.iso === iso)?.name ?? iso,
+    [languages],
+  );
+  const onUnauthorized = useCallback(() => setUser(null), [setUser]);
 
   function openView() {
     if (!completedView) return;
@@ -351,6 +361,11 @@ export default function HomePage() {
                     View
                   </Button>
                 </div>
+                <RecentJobs
+                  refreshKey={historyKey}
+                  languageName={languageName}
+                  onUnauthorized={onUnauthorized}
+                />
                 {progressPhase === 'error' && (
                   <div className="text-sm text-red-400 text-center space-y-1">
                     <p>Translation failed.</p>

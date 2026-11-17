@@ -81,6 +81,31 @@ export async function register(email: string, password: string, displayName: str
   return r.json();
 }
 
+export type JobSummary = {
+  job_id: string;
+  status: 'queued' | 'running' | 'succeeded' | 'failed';
+  created_at: number;
+  src_lang: string;
+  tgt_lang: string;
+  orig_filename: string;
+  t_ms?: number | null;
+  progress_pct?: number;
+  download_url?: string | null;
+  error?: string | null;
+};
+
+/** The signed-in user's own jobs, newest first. */
+export async function listJobs(limit = 20): Promise<JobSummary[]> {
+  const r = await authFetch(`/api/jobs?limit=${limit}`);
+  if (r.status === 401) throw new UnauthorizedError();
+  if (!r.ok) throw new Error(await readError(r));
+  return ((await r.json()) as { jobs: JobSummary[] }).jobs;
+}
+
+export function jobDownloadHref(job: JobSummary): string | null {
+  return job.download_url ? `${apiBaseUrl()}${job.download_url}` : null;
+}
+
 export async function signOut(): Promise<void> {
   await authFetch('/api/auth/logout', { method: 'POST' });
 }
