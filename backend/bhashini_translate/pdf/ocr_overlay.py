@@ -10,10 +10,11 @@ Approach:
 
 1. **Background = original page rendered as a JPEG.** That image carries
    all non-text content for free (signatures, photos, table lines, etc.).
-2. **OCR with bounding boxes** (`pytesseract.image_to_data`) gives word
-   positions and confidences. We group words into visual lines and lines
-   into paragraphs by clustering Y-coordinates and Tesseract's block/par
-   grouping.
+2. **OCR with bounding boxes** (`_tesseract_backend.image_to_data`, which
+   drives tesserocr in-process) gives word positions, confidences, and
+   real block/paragraph/line hierarchy. We group words into visual lines
+   and lines into paragraphs by clustering Y-coordinates and Tesseract's
+   block/par grouping.
 3. **Whiteout** each detected text region on the background image (with
    generous padding) so the original glyphs do not bleed through.
 4. **Overlay translated text** in the same bounding boxes, using a font
@@ -261,8 +262,9 @@ def _ocr_page_layout(
             ],
         }
     """
-    import pytesseract
     from PIL import Image
+
+    from . import _tesseract_backend
 
     rect = page.rect
     mat = fitz.Matrix(_RENDER_SCALE, _RENDER_SCALE)
@@ -281,9 +283,9 @@ def _ocr_page_layout(
         color_mask = None
 
     try:
-        data = pytesseract.image_to_data(
-            img, lang=ocr_lang, output_type=pytesseract.Output.DICT,
-        )
+        # In-process engine with real block/paragraph/line hierarchy — no
+        # subprocess, no CLI shim (see _tesseract_backend module docstring).
+        data = _tesseract_backend.image_to_data(img, lang=ocr_lang)
     except Exception as e:
         log.warning("OCR (image_to_data) failed on page: %s", e)
         return {

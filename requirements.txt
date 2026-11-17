@@ -8,8 +8,15 @@ lxml>=5.0
 chardet>=5.2
 # PDF: born-digital extraction + reflowed PDF output (handles Indic shaping).
 PyMuPDF>=1.24
-# OCR fallback for scanned PDFs (`--ocr`). Needs system `tesseract` binary
-# plus `tesseract-ocr-<lang>` data packs for any Indic scripts you OCR.
+# OCR fallback for scanned/legacy-font PDFs. tesserocr bundles its own
+# Tesseract + Leptonica engine (no system `tesseract` binary or PATH shim
+# needed) and is the backend bhashini_translate/pdf/_tesseract_backend.py
+# tries first. pytesseract is kept only as a fallback for a machine that
+# already has a real system `tesseract` binary and no tesserocr wheel for
+# its platform. Language data packs are vendored under
+# bhashini_translate/assets/tessdata/ (see scripts/vendor_assets.sh) and
+# read via TESSDATA_PREFIX — no OS package needed for those either.
+tesserocr>=2.6
 pytesseract>=0.3.10
 Pillow>=10.0
 
