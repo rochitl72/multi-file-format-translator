@@ -6,10 +6,10 @@ Process flow (high level)
    this class and calls ``register(PdfHandler())`` on :mod:`bhashini_translate.format_registry`.
 
 2. **Extract** — See :meth:`PdfHandler.extract`:
-   - Default: **born-digital** path → :mod:`inplace` walks text lines, builds a
-     ``plan`` (bbox, font metadata, alignment hints) + ``segments`` list.
-   - Optional **OCR / reflow**: when ``ocr=True`` and no digital text, use
-     :mod:`reflow` (Tesseract paragraphs, new pages — layout not preserved).
+   - :mod:`profile` measures each page and picks the route automatically:
+     **born-digital** → :mod:`inplace` (bbox, font metadata, alignment hints),
+     or scanned / legacy-font → :mod:`ocr_overlay` (layout-preserving OCR).
+     The UI has no OCR toggles any more; ``force_ocr`` remains for API/CLI use.
 
 3. **Translate** — :mod:`bhashini_translate.pipeline` sends ``segments`` to the
    NMT model; order must match 1:1 on rebuild.
@@ -51,66 +51,29 @@ class PdfHandler(BaseHandler):
         # Step 1: Import lazily so CLI/API startup does not load fitz unless PDF is used.
         from . import inplace, ocr_overlay
 
-        # Step 2: No OCR requested at all → fast path.
-        if not ocr and not force_ocr:
-            return inplace.extract(path, **opts)
-
-        # Step 3: Force-OCR overrides any digital text in the PDF. Useful for
-        # PDFs that contain legacy non-Unicode Indic fonts (Helvetica with
-        # WinAnsiEncoding rendering Odia/Devanagari glyphs), or for scanned PDFs.
-        # We use the layout-preserving OCR overlay path: original page kept as
-        # background image (signatures/stamps/logos preserved), translations
-        # overlaid in detected text bounding boxes.
+        # Step 2: Explicit force (API/CLI only; the UI no longer offers it).
         if force_ocr:
-            log.info("PDF: --force-ocr set; using layout-preserving OCR overlay path.")
+            log.info("PDF: force_ocr set; using layout-preserving OCR overlay path.")
             return ocr_overlay.extract(
                 path, ocr=True, force_ocr=True, ocr_lang=ocr_lang, **opts
             )
 
-        # Step 4: OCR is allowed but we prefer digital text when it is real.
-        segs, ctx = inplace.extract(path, **opts)
-        if segs:
-            # Detect legacy/non-Unicode Indic fonts: if the source language is
-            # an Indic script and none of the extracted text contains a single
-            # character in that Unicode block, the digital text is almost
-            # certainly a legacy font and the OCR fallback is required.
-            if src_lang:
-                from bhashini_translate.languages import (
-                    has_script_chars,
-                    iso_to_script,
-                    normalize_lang,
-                )
+        # Step 3: Profile the pages and route automatically. ``ocr=False`` is
+        # honoured as "never OCR" for callers that pass it explicitly.
+        from .profile import profile_pdf
 
-                try:
-                    src_iso = normalize_lang(src_lang)
-                except Exception:
-                    src_iso = None
-
-                if src_iso and src_iso != "en":
-                    script = iso_to_script(src_iso)
-                    if script and script != "Latn":
-                        sample = "\n".join(segs[: min(50, len(segs))])
-                        if not has_script_chars(sample, script, min_count=3):
-                            log.warning(
-                                "PDF appears to use a legacy non-Unicode %s font; "
-                                "extracted text has no Unicode %s characters. "
-                                "Falling back to layout-preserving OCR overlay.",
-                                src_iso,
-                                script,
-                            )
-                            return ocr_overlay.extract(
-                                path,
-                                ocr=True,
-                                force_ocr=True,
-                                ocr_lang=ocr_lang,
-                                **opts,
-                            )
-
-            log.info("PDF: layout-preserving path (digital text found; OCR not needed).")
-            return segs, ctx
-
-        # Step 5: No digital text at all → OCR overlay path.
-        return ocr_overlay.extract(path, ocr=True, force_ocr=True, ocr_lang=ocr_lang, **opts)
+        prof = profile_pdf(path, src_lang)
+        log.info("PDF profile: %s", prof.summary())
+        if prof.use_ocr and ocr:
+            log.info("PDF: OCR overlay chosen automatically (%s).", prof.reason)
+            segs, ctx = ocr_overlay.extract(
+                path, ocr=True, force_ocr=True, ocr_lang=ocr_lang, **opts
+            )
+        else:
+            segs, ctx = inplace.extract(path, **opts)
+        if isinstance(ctx, dict):
+            ctx["profile"] = prof.summary()
+        return segs, ctx
 
     def rebuild(self, translated, context):
         mode = context.get("mode")

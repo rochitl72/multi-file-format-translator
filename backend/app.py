@@ -517,7 +517,9 @@ def _run_translation_job(job_id: str) -> None:
 
         # OCR for scanned PDFs is stored inside `pdf_opts_json`, because the
         # jobs table has only that one column for PDF-specific knobs.
-        ocr = str(raw_pdf_opts.get("ocr", "0")) == "1"
+        # PDFs are profiled automatically (pdf/profile.py), so OCR is always
+        # *allowed*; the profiler decides whether it is actually used.
+        ocr = Path(row["orig_filename"]).suffix.lower() == ".pdf" or str(raw_pdf_opts.get("ocr", "0")) == "1"
         ocr_all = str(raw_pdf_opts.get("ocr_all", "0")) == "1"
         force_ocr = str(raw_pdf_opts.get("force_ocr", "0")) == "1"
         ocr_lang: Optional[str] = None

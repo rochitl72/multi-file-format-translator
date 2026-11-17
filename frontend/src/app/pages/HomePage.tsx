@@ -26,14 +26,6 @@ export default function HomePage() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fromLang, setFromLang] = useState('en');
   const [toLang, setToLang] = useState('ta');
-  /** PDF-only: passed to `/api/jobs` (server ignores for other formats). */
-  const [pdfFit, setPdfFit] = useState<'standard' | 'gentle'>('standard');
-  /** PDF-only: OCR pages with no extractable text (scanned PDFs). */
-  const [ocr, setOcr] = useState(false);
-  /** PDF-only: use OCR trained data for all 22 supported languages. */
-  const [ocrAll, setOcrAll] = useState(false);
-  /** PDF-only: always OCR even if the PDF has digital text (legacy non-Unicode fonts). */
-  const [forceOcr, setForceOcr] = useState(false);
   const [languages, setLanguages] = useState<Array<{ iso: string; name: string }>>([]);
   const [languagesError, setLanguagesError] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
@@ -116,10 +108,6 @@ export default function HomePage() {
           to: toLang,
           from: fromLang,
           modelSize: 'onemtbig',
-          pdfOptions: isPdf ? { pdfFit } : undefined,
-          ocr: isPdf ? ocr : undefined,
-          ocrAll: isPdf ? ocrAll : undefined,
-          forceOcr: isPdf ? forceOcr : undefined,
         },
         onTranslateProgress,
       );
@@ -191,7 +179,9 @@ export default function HomePage() {
       <main className="container mx-auto flex flex-1 min-h-0 flex-col gap-4 px-4 py-4 sm:px-6 lg:grid lg:grid-cols-2 lg:grid-rows-[minmax(0,1fr)] lg:gap-6 lg:items-stretch">
         {/* Panel: input — scrolls independently on small screens / when content is tall */}
         <aside className="flex min-h-0 flex-1 flex-col overflow-y-auto rounded-xl border border-blue-700/30 bg-slate-900/30 backdrop-blur-sm p-4 lg:h-full lg:min-h-0">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-blue-300 mb-3">Input</h2>
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-blue-300 mb-3">
+            Step 1 · Choose a file &nbsp;→&nbsp; Step 2 · Pick languages &nbsp;→&nbsp; Step 3 · Translate
+          </h2>
           <div className="flex flex-col gap-3">
             <input
               type="file"
@@ -282,79 +272,10 @@ export default function HomePage() {
             )}
 
             {isPdf && (
-              <div className="mt-2 space-y-3 rounded-lg border border-amber-600/30 bg-amber-950/20 p-3">
-                <p className="text-xs font-semibold uppercase tracking-wider text-amber-200/90">
-                  PDF output (layout-preserving)
-                </p>
-                <p className="text-[11px] leading-snug text-blue-200/75">
-                  Tamil uses your system&apos;s Latha / Tamil Sangam MN (Unicode). Text size matches the
-                  original PDF; use Gentler only if a line overflows after translation.
-                </p>
-                <div className="space-y-1.5">
-                  <Label className="text-xs text-blue-200">Text fitting in original boxes</Label>
-                  <Select value={pdfFit} onValueChange={(v) => setPdfFit(v as 'standard' | 'gentle')}>
-                    <SelectTrigger className="h-9 border-blue-700/30 bg-slate-950/40 text-blue-50">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="standard">Standard — shrink only if text overflows</SelectItem>
-                      <SelectItem value="gentle">
-                        Gentler — keep size even closer (may clip on very dense lines)
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="space-y-1.5 mt-4">
-                  <Label className="text-xs text-blue-200">OCR for scanned PDFs</Label>
-                  <div className="flex items-start gap-3 text-xs text-blue-200/90">
-                    <input
-                      type="checkbox"
-                      checked={ocr}
-                      onChange={(e) => setOcr(e.target.checked)}
-                      className="mt-0.5"
-                    />
-                    <div>
-                      <div className="text-sm text-blue-50/90 font-medium">Enable OCR fallback</div>
-                      <div className="text-[11px] leading-snug">
-                        Runs Tesseract when the PDF has no extractable text, or when the
-                        extracted text is not in the chosen source script (legacy non-Unicode fonts).
-                      </div>
-                    </div>
-                  </div>
-
-                  {(ocr || forceOcr) && (
-                    <div className="flex items-start gap-3 text-xs text-blue-200/90">
-                      <input
-                        type="checkbox"
-                        checked={ocrAll}
-                        onChange={(e) => setOcrAll(e.target.checked)}
-                        className="mt-0.5"
-                      />
-                      <div>
-                        <div className="text-sm text-blue-50/90 font-medium">OCR all 22 languages</div>
-                        <div className="text-[11px] leading-snug">More robust, usually slower.</div>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="flex items-start gap-3 text-xs text-blue-200/90">
-                    <input
-                      type="checkbox"
-                      checked={forceOcr}
-                      onChange={(e) => setForceOcr(e.target.checked)}
-                      className="mt-0.5"
-                    />
-                    <div>
-                      <div className="text-sm text-blue-50/90 font-medium">Force OCR (always)</div>
-                      <div className="text-[11px] leading-snug">
-                        Ignore digital text in the PDF. Use this for scans, or for legacy
-                        Indic PDFs whose embedded text looks garbled.
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <p className="text-[11px] leading-snug text-blue-200/75">
+                PDF layout is preserved. Scanned or image-only pages are detected and read
+                automatically.
+              </p>
             )}
           </div>
         </aside>
