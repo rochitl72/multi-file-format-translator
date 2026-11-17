@@ -3,7 +3,7 @@
 PDF rendering needs a font that contains glyphs for the target script *and*
 performs proper shaping for complex scripts (Devanagari conjuncts, Tamil
 ligatures, Bengali jukta-akshars, etc.). We use Google's Noto family
-(Sans / Serif) from the ``googlefonts/noto-fonts`` tree, licensed under SIL OFL.
+(Sans / Serif), licensed under SIL OFL, plus Mukta Malar for Tamil.
 
 Tamil (``ta`` / script ``Taml``): default is **Mukta Malar** — one hinted TTF with
 **Latin + Tamil** in the same design, so mixed technical PDFs avoid the “Latin
@@ -18,7 +18,7 @@ for non-Tamil Indic scripts. **Tamil PDF** text always uses :func:`tamil_readabl
 For non-PDF format drivers, override Tamil with **`BHASHINI_TAMIL_FONT`**:
 
 - ``latha`` — use **Latha** / **Vijaya** / **Nirmala** / **Tamil Sangam** when installed
-  (see :func:`tamil_readable_system_font`); falls back to Noto if none found.
+  (see :func:`tamil_readable_system_font`); falls back to the vendored face if none found.
 - ``mukta`` (default) — ``MuktaMalar-Regular`` (Google Fonts OFL)
 - ``serif`` — ``NotoSerifTamil-Regular``
 - ``serif-medium`` / ``serif-semibold`` — Medium / SemiBold Noto Serif Tamil
@@ -26,126 +26,72 @@ For non-PDF format drivers, override Tamil with **`BHASHINI_TAMIL_FONT`**:
 
 Aliases: ``sans-serif`` / ``ui`` → Sans Regular.
 
-Strategy:
-  1. On first use for a script, download the Noto TTF from the
-     ``googlefonts/noto-fonts`` raw tree into ~/.cache/bhashini-translate/fonts/.
-  2. Cache the path; subsequent calls are free.
-  3. If the network is unavailable, fall back to a system font search
-     (/System/Library/Fonts on macOS, /usr/share/fonts on Linux). If
-     nothing is found, raise a clear error telling the user how to fix it.
+Strategy (no run-time network access, by design — Phase 0 of the production
+hardening plan removed every download-on-first-use path):
+
+  1. Every font this app can need ships in this repo under
+     ``bhashini_translate/assets/fonts/`` (see ``scripts/vendor_assets.sh`` for
+     how that directory was populated and how to add more faces later).
+  2. ``font_for_script``/``pdf_font_for_style`` resolve straight from that
+     vendored directory. An operator override directory (``BHASHINI_FONTS_DIR``)
+     and the legacy per-user cache (``BHASHINI_CACHE``) are checked first, so a
+     deployment can still drop in or override a specific face without a code
+     change — but nothing is ever fetched over the network.
+  3. For Tamil specifically, a real installed system font (Latha / Vijaya /
+     Tamil Sangam MN / Nirmala / Lohit Tamil) is preferred when present; the
+     vendored Mukta Malar / Noto Serif Tamil face is the fallback.
+  4. If a script has no vendored face and no system fallback, this raises a
+     clear error naming the exact file to add — it never blocks on a download.
 """
 from __future__ import annotations
 
 import logging
 import os
-import urllib.request
 from pathlib import Path
+
+from .paths import VENDORED_FONTS_DIR
 
 log = logging.getLogger(__name__)
 
-# Stable raw URLs: googlefonts/noto-fonts (per-script notofonts/* repos moved paths; many 404 now).
-_NOTO_FONTS_BASE = (
-    "https://raw.githubusercontent.com/googlefonts/noto-fonts/main/hinted/ttf"
-)
+# Every font file this app ships with, vendored at build time (see module
+# docstring + scripts/vendor_assets.sh). No code path downloads a font.
+_ASSETS_FONTS_DIR = VENDORED_FONTS_DIR
 
-# Mukta Malar (google/fonts OFL): single file with Latin + Tamil — default for
-# mixed PDFs so Latin and Tamil share one design. Noto options match formal
-# Noto Serif Tamil + Noto Serif PDFs.
-_MUKTA_MALAR = (
-    "MuktaMalar-Regular.ttf",
-    "https://raw.githubusercontent.com/google/fonts/main/ofl/muktamalar/MuktaMalar-Regular.ttf",
-)
-_MUKTA_MALAR_SEMIBOLD = (
-    "MuktaMalar-SemiBold.ttf",
-    "https://raw.githubusercontent.com/google/fonts/main/ofl/muktamalar/MuktaMalar-SemiBold.ttf",
-)
-_MUKTA_MALAR_BOLD = (
-    "MuktaMalar-Bold.ttf",
-    "https://raw.githubusercontent.com/google/fonts/main/ofl/muktamalar/MuktaMalar-Bold.ttf",
-)
+_MUKTA_MALAR = "MuktaMalar-Regular.ttf"
+_MUKTA_MALAR_SEMIBOLD = "MuktaMalar-SemiBold.ttf"
+_MUKTA_MALAR_BOLD = "MuktaMalar-Bold.ttf"
 
-# Map FLORES script suffix -> (cache filename, raw URL). Tamil (Taml) is resolved
-# via `_tamil_noto_font()` so ``BHASHINI_TAMIL_FONT`` can choose Serif vs Sans.
-_NOTO: dict[str, tuple[str, str]] = {
-    "Latn": (
-        "NotoSans-Regular.ttf",
-        f"{_NOTO_FONTS_BASE}/NotoSans/NotoSans-Regular.ttf",
-    ),
-    "Deva": (
-        "NotoSansDevanagari-Regular.ttf",
-        f"{_NOTO_FONTS_BASE}/NotoSansDevanagari/NotoSansDevanagari-Regular.ttf",
-    ),
-    "Beng": (
-        "NotoSansBengali-Regular.ttf",
-        f"{_NOTO_FONTS_BASE}/NotoSansBengali/NotoSansBengali-Regular.ttf",
-    ),
-    "Gujr": (
-        "NotoSansGujarati-Regular.ttf",
-        f"{_NOTO_FONTS_BASE}/NotoSansGujarati/NotoSansGujarati-Regular.ttf",
-    ),
-    "Guru": (
-        "NotoSansGurmukhi-Regular.ttf",
-        f"{_NOTO_FONTS_BASE}/NotoSansGurmukhi/NotoSansGurmukhi-Regular.ttf",
-    ),
-    "Knda": (
-        "NotoSansKannada-Regular.ttf",
-        f"{_NOTO_FONTS_BASE}/NotoSansKannada/NotoSansKannada-Regular.ttf",
-    ),
-    "Mlym": (
-        "NotoSansMalayalam-Regular.ttf",
-        f"{_NOTO_FONTS_BASE}/NotoSansMalayalam/NotoSansMalayalam-Regular.ttf",
-    ),
-    "Orya": (
-        "NotoSansOriya-Regular.ttf",
-        f"{_NOTO_FONTS_BASE}/NotoSansOriya/NotoSansOriya-Regular.ttf",
-    ),
-    "Telu": (
-        "NotoSansTelugu-Regular.ttf",
-        f"{_NOTO_FONTS_BASE}/NotoSansTelugu/NotoSansTelugu-Regular.ttf",
-    ),
-    "Arab": (
-        "NotoSansArabic-Regular.ttf",
-        f"{_NOTO_FONTS_BASE}/NotoSansArabic/NotoSansArabic-Regular.ttf",
-    ),
-    "Mtei": (
-        "NotoSansMeeteiMayek-Regular.ttf",
-        f"{_NOTO_FONTS_BASE}/NotoSansMeeteiMayek/NotoSansMeeteiMayek-Regular.ttf",
-    ),
-    "Olck": (
-        "NotoSansOlChiki-Regular.ttf",
-        f"{_NOTO_FONTS_BASE}/NotoSansOlChiki/NotoSansOlChiki-Regular.ttf",
-    ),
+# Map FLORES script suffix -> vendored filename (Regular weight). Tamil (Taml)
+# is resolved via `_tamil_noto_font()` so ``BHASHINI_TAMIL_FONT`` can choose
+# Serif vs Sans, and Mukta Malar has its own dedicated weights.
+_NOTO: dict[str, str] = {
+    "Latn": "NotoSans-Regular.ttf",
+    "Deva": "NotoSansDevanagari-Regular.ttf",
+    "Beng": "NotoSansBengali-Regular.ttf",
+    "Gujr": "NotoSansGujarati-Regular.ttf",
+    "Guru": "NotoSansGurmukhi-Regular.ttf",
+    "Knda": "NotoSansKannada-Regular.ttf",
+    "Mlym": "NotoSansMalayalam-Regular.ttf",
+    "Orya": "NotoSansOriya-Regular.ttf",
+    "Telu": "NotoSansTelugu-Regular.ttf",
+    "Arab": "NotoSansArabic-Regular.ttf",
+    "Mtei": "NotoSansMeeteiMayek-Regular.ttf",
+    "Olck": "NotoSansOlChiki-Regular.ttf",
 }
 
 
-def _tamil_noto_font() -> tuple[str, str]:
-    """Return (cache_filename, url) for Tamil. Honors ``BHASHINI_TAMIL_FONT``."""
-    b = _NOTO_FONTS_BASE
+def _tamil_noto_font() -> str:
+    """Return the vendored filename for Tamil. Honors ``BHASHINI_TAMIL_FONT``."""
     raw = (os.environ.get("BHASHINI_TAMIL_FONT") or "mukta").strip().lower()
     if raw in ("sans-serif", "ui"):
         raw = "sans"
-    choices: dict[str, tuple[str, str]] = {
+    choices: dict[str, str] = {
         "mukta": _MUKTA_MALAR,
-        "serif": (
-            "NotoSerifTamil-Regular.ttf",
-            f"{b}/NotoSerifTamil/NotoSerifTamil-Regular.ttf",
-        ),
-        "serif-medium": (
-            "NotoSerifTamil-Medium.ttf",
-            f"{b}/NotoSerifTamil/NotoSerifTamil-Medium.ttf",
-        ),
-        "serif-semibold": (
-            "NotoSerifTamil-SemiBold.ttf",
-            f"{b}/NotoSerifTamil/NotoSerifTamil-SemiBold.ttf",
-        ),
-        "sans": (
-            "NotoSansTamil-Regular.ttf",
-            f"{b}/NotoSansTamil/NotoSansTamil-Regular.ttf",
-        ),
-        "sans-medium": (
-            "NotoSansTamil-Medium.ttf",
-            f"{b}/NotoSansTamil/NotoSansTamil-Medium.ttf",
-        ),
+        "serif": "NotoSerifTamil-Regular.ttf",
+        "serif-medium": "NotoSerifTamil-Medium.ttf",
+        "serif-semibold": "NotoSerifTamil-SemiBold.ttf",
+        "sans": "NotoSansTamil-Regular.ttf",
+        "sans-medium": "NotoSansTamil-Medium.ttf",
     }
     if raw not in choices:
         log.warning("Unknown BHASHINI_TAMIL_FONT=%r; using mukta.", raw)
@@ -162,10 +108,31 @@ def script_for_iso(iso: str) -> str:
 
 
 def cache_dir() -> Path:
+    """Legacy per-user override directory (checked before the vendored one)."""
     base = Path(os.environ.get("BHASHINI_CACHE", Path.home() / ".cache" / "bhashini-translate"))
     p = base / "fonts"
     p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+def _fonts_search_dirs() -> list[Path]:
+    """Directories searched, in order, for a vendored font filename."""
+    dirs = []
+    override = os.environ.get("BHASHINI_FONTS_DIR")
+    if override:
+        dirs.append(Path(override))
+    dirs.append(cache_dir())
+    dirs.append(_ASSETS_FONTS_DIR)
+    return dirs
+
+
+def _resolve_vendored(name: str) -> Path | None:
+    """Find ``name`` in the override dir, the legacy cache, or the vendored assets dir."""
+    for d in _fonts_search_dirs():
+        p = d / name
+        if p.is_file() and p.stat().st_size > 0:
+            return p.resolve()
+    return None
 
 
 def tamil_readable_system_font() -> Path | None:
@@ -364,7 +331,12 @@ def _system_fallback(script: str) -> Path | None:
 
 
 def font_for_script(script: str) -> Path:
-    """Return a local TTF path containing glyphs for the given script."""
+    """Return a local TTF path containing glyphs for the given script.
+
+    Resolution order: vendored/override directory for the script's face,
+    then (Tamil only) a real system UI font, then a best-effort system scan.
+    Never touches the network.
+    """
     if script == "Taml":
         pref = (os.environ.get("BHASHINI_TAMIL_FONT") or "mukta").strip().lower()
         if pref in ("latha", "system"):
@@ -376,67 +348,46 @@ def font_for_script(script: str) -> Path:
                     "BHASHINI_TAMIL_FONT=latha but no Latha/Vijaya/Nirmala-like font found; "
                     "using bundled Tamil default.",
                 )
-        name, url = _tamil_noto_font()
+        name = _tamil_noto_font()
     elif script in _NOTO:
-        name, url = _NOTO[script]
+        name = _NOTO[script]
     else:
         # Best-effort: assume Devanagari covers most missing cases (Sanskrit, Hindi, Marathi,
         # Konkani, Maithili, Nepali, Bodo, Dogri).
-        log.warning("No explicit Noto entry for script %r; falling back to Devanagari.", script)
-        name, url = _NOTO["Deva"]
-    target = cache_dir() / name
-    if target.exists() and target.stat().st_size > 0:
-        return target
-    log.info("Downloading %s -> %s", url, target)
-    try:
-        urllib.request.urlretrieve(url, target)
-        return target
-    except Exception as e:
-        log.warning("Font download failed (%s); trying system fallback.", e)
-        sysf = _system_fallback(script)
-        if sysf:
-            return sysf
-        raise RuntimeError(
-            f"Could not obtain a font for script {script!r}. "
-            f"Either provide internet access on first run, or place a TTF "
-            f"covering this script at {target}"
-        ) from e
+        log.warning("No explicit vendored entry for script %r; falling back to Devanagari.", script)
+        name = _NOTO["Deva"]
+
+    found = _resolve_vendored(name)
+    if found is not None:
+        return found
+
+    sysf = _system_fallback(script)
+    if sysf:
+        return sysf
+    raise RuntimeError(
+        f"No vendored font for script {script!r} (looked for {name!r} in "
+        f"{', '.join(str(d) for d in _fonts_search_dirs())}) and no system "
+        f"fallback was found. Run scripts/vendor_assets.sh to re-populate "
+        f"bhashini_translate/assets/fonts/, or place a TTF covering this "
+        f"script at {_ASSETS_FONTS_DIR / name}."
+    )
 
 
 def font_for_iso(iso: str) -> Path:
     return font_for_script(script_for_iso(iso))
 
 
-def _ensure_font_file(name: str, url: str) -> Path:
-    target = cache_dir() / name
-    if target.exists() and target.stat().st_size > 0:
-        return target
-    log.info("Downloading %s -> %s", url, target)
-    try:
-        urllib.request.urlretrieve(url, target)
-        return target
-    except Exception as e:
-        log.warning("Font download failed (%s); trying system fallback.", e)
-        script = "Taml"
-        sysf = _system_fallback(script)
-        if sysf:
-            return sysf
-        raise RuntimeError(
-            f"Could not obtain font {name!r}. Place a TTF at {target} or fix network access."
-        ) from e
-
-
 # (sans_folder, serif_folder or None if no separate serif — use sans)
 _NOTO_FOLDER_PAIR: dict[str, tuple[str, str | None]] = {
     "Latn": ("NotoSans", "NotoSerif"),
     "Deva": ("NotoSansDevanagari", "NotoSerifDevanagari"),
-    "Beng": ("NotoSansBengali", "NotoSerifBengali"),
-    "Gujr": ("NotoSansGujarati", "NotoSerifGujarati"),
-    "Guru": ("NotoSansGurmukhi", "NotoSerifGurmukhi"),
-    "Knda": ("NotoSansKannada", "NotoSerifKannada"),
-    "Mlym": ("NotoSansMalayalam", "NotoSerifMalayalam"),
-    "Orya": ("NotoSansOriya", "NotoSerifOriya"),
-    "Telu": ("NotoSansTelugu", "NotoSerifTelugu"),
+    "Beng": ("NotoSansBengali", None),
+    "Gujr": ("NotoSansGujarati", None),
+    "Guru": ("NotoSansGurmukhi", None),
+    "Knda": ("NotoSansKannada", None),
+    "Mlym": ("NotoSansMalayalam", None),
+    "Orya": ("NotoSansOriya", None),
+    "Telu": ("NotoSansTelugu", None),
     "Taml": ("NotoSansTamil", "NotoSerifTamil"),
     # Arabic / Naskh: ``serif`` uses Naskh (traditional book hand); ``sans`` uses Sans Arabic.
     "Arab": ("NotoSansArabic", "NotoNaskhArabic"),
@@ -454,26 +405,13 @@ def _noto_weight_suffix_order(requested: str) -> list[str]:
     return ["Regular", "Medium", "SemiBold"]
 
 
-def _download_first_available(candidates: list[tuple[str, str]]) -> Path:
-    last: Exception | None = None
-    for name, url in candidates:
-        target = cache_dir() / name
-        if target.exists() and target.stat().st_size > 0:
-            return target
-        try:
-            urllib.request.urlretrieve(url, target)
-            return target
-        except Exception as e:
-            last = e
-            if target.exists():
-                try:
-                    target.unlink()
-                except OSError:
-                    pass
-    raise RuntimeError(
-        f"Could not download any candidate font (last error: {last!r}). "
-        f"Tried {len(candidates)} URLs."
-    )
+def _first_vendored(candidates: list[str]) -> Path | None:
+    """Return the first vendored filename from ``candidates`` that exists."""
+    for name in candidates:
+        found = _resolve_vendored(name)
+        if found is not None:
+            return found
+    return None
 
 
 def _pdf_font_noto_folder(script: str, family_class: str) -> str:
@@ -497,21 +435,25 @@ def pdf_font_for_style(
     *,
     tamil_pdf_font: str | None = None,
 ) -> Path:
-    """Resolve a cached TTF path from **source PDF style** + target language.
+    """Resolve a vendored TTF path from **source PDF style** + target language.
 
     ``font_family`` is ``serif``, ``sans``, or ``mono``.
     ``weight`` is ``regular``, ``semibold``, or ``bold``.
 
     Inspects embedded Latin font names (via :mod:`bhashini_translate.pdf.font_mapping`) on
-    each line, then picks the closest Noto face for the script implied by ``iso``.
+    each line, then picks the closest vendored face for the script implied by ``iso``.
+    A requested weight that was not vendored falls back to the next-closest weight,
+    then to Regular — the script's face is always correct, only the exact
+    weight is best-effort.
 
     **Tamil (``tam_Taml``) PDF output** always uses :func:`tamil_readable_system_font`
     (**Latha** on Windows when installed, **Tamil Sangam MN** / **Vijaya** on macOS,
     **Lohit Tamil** on many Linux distros, or ``BHASHINI_TAMIL_FONT_FILE``). If none
-    are found, falls back to **Noto Serif Tamil**. The ``tamil_pdf_font`` argument is
-    kept for API compatibility and is **ignored** (single readable stack for all PDFs).
+    are found, falls back to the vendored Noto Serif Tamil. The ``tamil_pdf_font``
+    argument is kept for API compatibility and is **ignored** (single readable
+    stack for all PDFs).
     """
-    _ = tamil_pdf_font  # PDF Tamil face is fixed to Latha / system UI + Noto fallback.
+    _ = tamil_pdf_font  # PDF Tamil face is fixed to Latha / system UI + vendored fallback.
     script = script_for_iso(iso)
     w = (weight or "regular").lower()
     if w not in ("regular", "semibold", "bold"):
@@ -526,35 +468,28 @@ def pdf_font_for_style(
             return ui
         log.warning(
             "No Latha / system Tamil UI font found (set BHASHINI_TAMIL_FONT_FILE); "
-            "using Noto Serif Tamil for PDF.",
+            "using vendored Noto Serif Tamil for PDF.",
         )
-        folder = "NotoSerifTamil"
         suffixes = _noto_weight_suffix_order(w)
-        b = _NOTO_FONTS_BASE
-        tamil_candidates: list[tuple[str, str]] = []
-        for suf in suffixes:
-            fname = f"{folder}-{suf}.ttf"
-            tamil_candidates.append((fname, f"{b}/{folder}/{fname}"))
-        try:
-            return _download_first_available(tamil_candidates)
-        except RuntimeError:
-            return font_for_iso(iso)
+        tamil_candidates = [f"NotoSerifTamil-{suf}.ttf" for suf in suffixes]
+        found = _first_vendored(tamil_candidates)
+        if found is not None:
+            return found
+        return font_for_iso(iso)
 
     folder = _pdf_font_noto_folder(script, ff)
     suffixes = _noto_weight_suffix_order(w)
-    b = _NOTO_FONTS_BASE
-    candidates: list[tuple[str, str]] = []
-    for suf in suffixes:
-        fname = f"{folder}-{suf}.ttf"
-        candidates.append((fname, f"{b}/{folder}/{fname}"))
+    candidates = [f"{folder}-{suf}.ttf" for suf in suffixes]
 
-    try:
-        return _download_first_available(candidates)
-    except RuntimeError:
-        log.warning(
-            "PDF font fallback for script=%s family=%s weight=%s — using font_for_iso.",
-            script,
-            ff,
-            w,
-        )
-        return font_for_iso(iso)
+    found = _first_vendored(candidates)
+    if found is not None:
+        return found
+    log.warning(
+        "No vendored PDF font for script=%s family=%s weight=%s (tried %s); "
+        "using font_for_iso.",
+        script,
+        ff,
+        w,
+        candidates,
+    )
+    return font_for_iso(iso)

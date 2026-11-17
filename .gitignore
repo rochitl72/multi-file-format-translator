@@ -45,6 +45,11 @@ var/
 _sig*.png
 _overlay*.png
 assets/
+# ...except the vendored, repo-tracked fonts/tessdata that remove run-time
+# network dependencies (Phase 0 of the production hardening plan) — see
+# scripts/vendor_assets.sh and bhashini_translate/fonts.py.
+!backend/bhashini_translate/assets/
+!backend/bhashini_translate/assets/**
 
 # Env
 .env

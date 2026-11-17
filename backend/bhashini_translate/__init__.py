@@ -12,8 +12,17 @@ so it never depends on loading every format plugin first.
 """
 from __future__ import annotations
 
+import os as _os
+
+from .paths import VENDORED_TESSDATA_DIR
 from .languages import SCHEDULED_LANGUAGES, FLORES_CODES, normalize_lang
 from .translator import Translator
+
+# Point Tesseract at the repo's own vendored language packs by default, so a
+# deployment never has to export TESSDATA_PREFIX in a shell rc file (Phase 0:
+# no part of this app should depend on run-time environment it didn't set
+# itself). An operator can still override with a real TESSDATA_PREFIX.
+_os.environ.setdefault("TESSDATA_PREFIX", str(VENDORED_TESSDATA_DIR))
 
 
 def __getattr__(name: str):
