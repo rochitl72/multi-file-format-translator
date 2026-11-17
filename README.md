@@ -460,3 +460,12 @@ PYTHONPATH=.:backend python -m backend.server.manage list-users
 ```
 
 Tests (no GPU/model needed): `PYTHONPATH=.:backend pytest tests`.
+
+### PDF paragraph mode
+
+Born-digital PDFs are translated **paragraph by paragraph** (wrapped lines re-joined, words
+split by hyphens at line ends repaired) so the model sees whole sentences and the output
+re-wraps naturally inside the original paragraph box. Headings, list items, table cells and
+lines with different font sizes or left edges are never merged. To fall back to the old
+one-segment-per-line behaviour, start the backend with `BHASHINI_PDF_PARAGRAPHS=0`; compare
+the two by translating the same file once with each setting.

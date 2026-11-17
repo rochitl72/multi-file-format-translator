@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import html
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -165,9 +166,56 @@ def _infer_v_center(line_bbox: tuple, nominal_fs: float) -> bool:
     return h > fs * 1.26
 
 
+def paragraphs_enabled(opts: dict[str, Any] | None = None) -> bool:
+    """Paragraph-level segments (default on). Off: ``BHASHINI_PDF_PARAGRAPHS=0``
+    or ``opts['paragraphs']=False`` -> the original one-segment-per-line mode."""
+    if opts and "paragraphs" in opts:
+        return bool(opts["paragraphs"])
+    return os.environ.get("BHASHINI_PDF_PARAGRAPHS", "1") != "0"
+
+
+def _continues(prev: dict[str, Any], cur: dict[str, Any], block_w: float) -> bool:
+    """True when ``cur`` is the next wrapped line of the same paragraph as ``prev``.
+
+    Conservative on purpose: a wrong merge garbles layout, a missed merge only
+    costs a little translation context. All must hold: similar font size, tight
+    regular line spacing, left edges aligned (first-line indent allowed on the
+    first line), and the previous line was *full* (a wrapped line, not the
+    end of a paragraph, heading, list item or table cell).
+    """
+    fs = max(prev["fs"], 1.0)
+    if abs(prev["fs"] - cur["fs"]) > 0.6:
+        return False
+    # h_align is deliberately not consulted: a ragged-right paragraph's short
+    # lines look "centered" to the per-line heuristic. Equal left edges (below)
+    # are the real signal.
+    pb, cb = prev["bbox"], cur["bbox"]
+    gap = cb[1] - pb[3]
+    if gap < -0.35 * fs or gap > 0.55 * fs:
+        return False
+    indent_ok = prev["n"] == 1 and (cb[0] - pb[0]) < 0 and (pb[0] - cb[0]) <= 2.5 * fs
+    if abs(cb[0] - pb[0]) > 0.6 * fs and not indent_ok:
+        # allow the *first* line to be indented relative to the following ones
+        if not (prev["n"] == 1 and 0 < (pb[0] - cb[0]) <= 2.5 * fs):
+            return False
+    if block_w > 0 and (pb[2] - pb[0]) < 0.82 * block_w:
+        return False
+    if prev["font_family"] != cur["font_family"] or prev["font_weight"] != cur["font_weight"]:
+        return False
+    return True
+
+
+def _join_lines(prev_text: str, next_text: str) -> str:
+    a, b = prev_text.rstrip(), next_text.lstrip()
+    if a.endswith("-") and len(a) > 1 and a[-2].isalpha() and b[:1].islower():
+        return a[:-1] + b  # de-hyphenate a word broken across lines
+    return a + " " + b
+
+
 def extract(path: str, **opts: Any) -> tuple[list[str], dict[str, Any]]:
-    """One segment per PDF text line (reading order within text blocks)."""
+    """Segments in reading order: paragraphs (default) or single lines."""
     body_ref = float(opts.get("body_font_size", 11.0))
+    use_paras = paragraphs_enabled(opts)
     doc = fitz.open(path)
     try:
         n_pages = len(doc)
@@ -182,6 +230,8 @@ def extract(path: str, **opts: Any) -> tuple[list[str], dict[str, Any]]:
                 block_bbox: tuple | None = None
                 if bb and len(bb) >= 4:
                     block_bbox = tuple(float(x) for x in bb[:4])
+                block_w = (block_bbox[2] - block_bbox[0]) if block_bbox else 0.0
+                items: list[dict[str, Any]] = []
                 for line in block.get("lines") or ():
                     spans = line.get("spans") or ()
                     if not spans:
@@ -191,37 +241,61 @@ def extract(path: str, **opts: Any) -> tuple[list[str], dict[str, Any]]:
                         continue
                     bbox = tuple(float(x) for x in line["bbox"])
                     fs = _line_fontsize(spans, body_ref)
-                    color = spans[0].get("color")
-                    flags = int(spans[0].get("flags") or 0)
                     src_fonts = unique_span_fonts(spans)
                     f_or = span_flags_or(spans)
                     font_family, font_weight = classify_source_fonts(
                         src_fonts, f_or, fs, text
                     )
                     h_align = _infer_h_align(bbox, block_bbox)
-                    v_center = _infer_v_center(bbox, fs)
-                    segments.append(text)
-                    plan.append(
-                        {
+                    cur = {
+                        "text": text,
+                        "bbox": bbox,
+                        "fs": fs,
+                        "n": 1,
+                        "h_align": h_align,
+                        "font_family": font_family,
+                        "font_weight": font_weight,
+                        "entry": {
                             "page": page_idx,
                             "bbox": bbox,
                             "fontsize": fs,
-                            "color": color,
-                            "flags": flags,
+                            "color": spans[0].get("color"),
+                            "flags": int(spans[0].get("flags") or 0),
                             "source_fonts": src_fonts,
                             "source_flags_or": f_or,
                             "font_family": font_family,
                             "font_weight": font_weight,
                             "h_align": h_align,
-                            "v_center": v_center,
-                        }
-                    )
+                            "v_center": _infer_v_center(bbox, fs),
+                            "n_lines": 1,
+                        },
+                    }
+                    if use_paras and items and _continues(items[-1], cur, block_w):
+                        last = items[-1]
+                        last["text"] = _join_lines(last["text"], text)
+                        lb = last["bbox"]
+                        last["bbox"] = (
+                            min(lb[0], bbox[0]), min(lb[1], bbox[1]),
+                            max(lb[2], bbox[2]), max(lb[3], bbox[3]),
+                        )
+                        last["n"] += 1
+                        e = last["entry"]
+                        e["bbox"] = last["bbox"]
+                        e["n_lines"] = last["n"]
+                        e["v_center"] = False
+                        e["h_align"] = "left"
+                    else:
+                        items.append(cur)
+                for it in items:
+                    segments.append(it["text"])
+                    plan.append(it["entry"])
 
         return segments, {
             "mode": "inplace",
             "src_path": path,
             "plan": plan,
             "n_pages": n_pages,
+            "paragraphs": use_paras,
         }
     finally:
         doc.close()
