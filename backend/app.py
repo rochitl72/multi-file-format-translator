@@ -89,13 +89,19 @@ ROOT = Path(__file__).resolve().parents[1]
 STORAGE_ROOT = ROOT / "var" / "backend"
 UPLOADS_DIR = STORAGE_ROOT / "uploads"
 OUTPUTS_DIR = STORAGE_ROOT / "outputs"
+JOB_LOGS_DIR = STORAGE_ROOT / "job_logs"
 DB_PATH = STORAGE_ROOT / "jobs.sqlite3"
+
+# Result of the start-up self-check (fonts / OCR / translator), refreshed
+# once at boot by _startup(). None until the first check finishes.
+_self_check_result: dict[str, Any] | None = None
 
 
 def _init_dirs() -> None:
     STORAGE_ROOT.mkdir(parents=True, exist_ok=True)
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    JOB_LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def _db() -> sqlite3.Connection:
@@ -250,6 +256,7 @@ async def _startup():
     # Load + warm the shared Translator now, in a thread, so the model is
     # already resident (and on the GPU, if BHASHINI_DEVICE=cuda) before the
     # first job or request arrives rather than on it.
+    global _self_check_result
     try:
         await asyncio.to_thread(_get_translator)
         log.info("Translator warmed at startup (device=%s)", _get_translator().device)
@@ -258,6 +265,18 @@ async def _startup():
             "Translator failed to warm at startup; it will load lazily on "
             "the first job instead (and that job will be slower)."
         )
+    # Fonts resolve, OCR recognises a sample, the model answers a test
+    # string — fail loud in the logs and in /api/health instead of letting
+    # the first real job hit a vague error (this is exactly how the
+    # "Could not obtain a font" and zero-OCR-words bugs this session fixed
+    # first surfaced in the field).
+    try:
+        from bhashini_translate.selfcheck import run_self_check
+
+        _self_check_result = await asyncio.to_thread(run_self_check, _get_translator())
+    except Exception:
+        log.exception("Self-check itself crashed (not just failed) at startup.")
+        _self_check_result = {"ok": False, "error": "self-check crashed; see logs"}
     # Recover from crashes/reloads: move any in-progress jobs back to queued.
     with _db() as con:
         con.execute(
@@ -474,6 +493,23 @@ def _run_translation_job(job_id: str) -> None:
 
     _update_job(job_id, status="running", error=None)
     t0 = time.perf_counter()
+
+    # Per-job log file: every log.info/.warning from bhashini_translate
+    # (extraction/translation stage timings, which PDF path handler.py
+    # routed to, OCR warnings, etc.) during this job lands in its own file
+    # instead of being interleaved with every other job in the shared
+    # server log — see JOB_LOGS_DIR. Removed again in the `finally` below
+    # so it doesn't leak onto later, unrelated jobs.
+    job_log_path = JOB_LOGS_DIR / f"{job_id}.log"
+    job_handler = logging.FileHandler(job_log_path, encoding="utf-8")
+    job_handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    )
+    job_handler.setLevel(logging.INFO)
+    pipeline_logger = logging.getLogger("bhashini_translate")
+    pipeline_logger.addHandler(job_handler)
+    job_log = logging.getLogger("bhashini_translate.job")
+
     try:
         input_path = row["input_path"]
         src = row["src_lang"]
@@ -491,6 +527,10 @@ def _run_translation_job(job_id: str) -> None:
         ocr_lang: Optional[str] = None
         if ocr or force_ocr:
             ocr_lang = tesseract_langs_all() if ocr_all else tesseract_lang_from_iso(src)
+        job_log.info(
+            "job=%s start input=%s src=%s tgt=%s ocr=%s ocr_all=%s force_ocr=%s",
+            job_id, input_path, src, tgt, ocr, ocr_all, force_ocr,
+        )
         written = translate_file(
             input_path=input_path,
             out_dir=out_dir,
@@ -504,9 +544,15 @@ def _run_translation_job(job_id: str) -> None:
         )
         out_path = written[tgt]
         t_ms = int((time.perf_counter() - t0) * 1000)
+        job_log.info("job=%s succeeded total_ms=%d output=%s", job_id, t_ms, out_path)
         _update_job(job_id, status="succeeded", output_path=out_path, t_ms=t_ms)
     except Exception as e:
+        t_ms = int((time.perf_counter() - t0) * 1000)
+        job_log.exception("job=%s failed after total_ms=%d", job_id, t_ms)
         _update_job(job_id, status="failed", error=str(e))
+    finally:
+        pipeline_logger.removeHandler(job_handler)
+        job_handler.close()
 
 
 @app.get("/api/health")
@@ -517,8 +563,9 @@ def health():
     model_bin = model_dir / "ct2_model" / "model.bin"
     spm = model_dir / "onemtbig_spm.model"
     weights_ok = model_bin.is_file() and spm.is_file()
+    self_check_ok = _self_check_result is None or _self_check_result.get("ok", False)
     return {
-        "ok": weights_ok,
+        "ok": weights_ok and self_check_ok,
         "model_weights_ready": weights_ok,
         "model_dir": str(model_dir),
         "hint": None
@@ -527,6 +574,10 @@ def health():
             "CTranslate2 weights missing. Run: "
             "cd bhashini_iiith-2/onemtbig && python download_models.py"
         ),
+        # Fonts / OCR / translator self-check from start-up (see
+        # bhashini_translate/selfcheck.py). None if the server hasn't
+        # finished its startup event yet.
+        "self_check": _self_check_result,
     }
 
 
