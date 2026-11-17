@@ -166,6 +166,18 @@ def _infer_v_center(line_bbox: tuple, nominal_fs: float) -> bool:
     return h > fs * 1.26
 
 
+def save_compact(doc: "fitz.Document") -> bytes:
+    """Serialise ``doc`` without the per-text-box font duplication.
+
+    Every ``insert_htmlbox`` call embeds its own copy of the font, so a page
+    with hundreds of lines used to balloon (471 KB in -> 42 MB out).
+    ``garbage=4`` merges the identical copies into one (4.9 MB -> 1.2 MB on
+    the sample). Font subsetting would only shave ~50 KB more and needs an
+    extra dependency, so it is not used.
+    """
+    return doc.tobytes(garbage=4, deflate=True, clean=True)
+
+
 def paragraphs_enabled(opts: dict[str, Any] | None = None) -> bool:
     """Paragraph-level segments (default on). Off: ``BHASHINI_PDF_PARAGRAPHS=0``
     or ``opts['paragraphs']=False`` -> the original one-segment-per-line mode."""
@@ -649,6 +661,6 @@ def rebuild(translated: list[str], context: dict[str, Any]) -> bytes:
                     v_center=bool(item.get("v_center")),
                 )
 
-        return doc.tobytes(deflate=True)
+        return save_compact(doc)
     finally:
         doc.close()

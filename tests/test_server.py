@@ -17,6 +17,9 @@ class _FakeTranslator:
 
 def _fake_translate_file(input_path, out_dir, src, targets, translator=None, **kw):
     # Emulates the pipeline's honest progress ticks.
+    import logging
+
+    logging.getLogger("bhashini_translate.pipeline").info("fake pipeline stage timing line")
     progress.report("extract", 0, 1)
     progress.report("extract", 1, 1)
     for i in range(1, 5):
@@ -130,7 +133,8 @@ def test_job_lifecycle_files_progress_and_logs(client):
     root = storage.user_root(u["id"])
     assert list((root / "1) input").glob(f"{job_id}*"))
     assert (root / "2) output" / job_id / "ta" / f"{job_id}.txt").exists()
-    assert (root / "3) log" / f"{job_id}.log").exists()
+    job_log = root / "3) log" / f"{job_id}.log"
+    assert job_log.exists() and "fake pipeline stage timing line" in job_log.read_text()  # not empty
     line = (root / "3) log" / "execution_log.jsonl").read_text().strip().splitlines()[-1]
     assert job_id in line and '"succeeded"' in line
 

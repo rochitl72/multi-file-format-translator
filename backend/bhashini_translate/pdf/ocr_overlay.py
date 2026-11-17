@@ -995,7 +995,9 @@ def rebuild(translated: list[str], context: dict[str, Any]) -> bytes:
                     )
                     tw.write_text(new_page)
 
-        return out.tobytes()
+        from .inplace import save_compact
+
+        return save_compact(out)
     finally:
         src_doc.close()
         out.close()

@@ -503,6 +503,10 @@ def _run_translation_job(job_id: str) -> None:
     )
     job_handler.setLevel(logging.INFO)
     pipeline_logger = logging.getLogger("bhashini_translate")
+    # The logger itself defaults to WARNING, which silently dropped every INFO
+    # line (the job log came out empty). Lower it for the duration of the job.
+    prev_level = pipeline_logger.level
+    pipeline_logger.setLevel(logging.INFO)
     pipeline_logger.addHandler(job_handler)
     job_log = logging.getLogger("bhashini_translate.job")
 
@@ -573,6 +577,7 @@ def _run_translation_job(job_id: str) -> None:
             log.exception("could not append execution log")
     finally:
         pipeline_logger.removeHandler(job_handler)
+        pipeline_logger.setLevel(prev_level)
         job_handler.close()
 
 

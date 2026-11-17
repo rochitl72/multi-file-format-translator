@@ -32,3 +32,4 @@ python-multipart>=0.0.9
 sqlalchemy>=2.0
 argon2-cffi>=23.1
 psycopg[binary]>=3.1
+
