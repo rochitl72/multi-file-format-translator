@@ -82,7 +82,7 @@ export default function ViewPage() {
     setTransBlobUrl(null);
 
     const ac = new AbortController();
-    fetch(state.downloadUrl, { signal: ac.signal })
+    fetch(state.downloadUrl, { signal: ac.signal, credentials: 'include' })
       .then(async (r) => {
         if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
         const buf = await r.arrayBuffer();

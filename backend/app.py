@@ -1,4 +1,4 @@
-"""FastAPI service: uploads, SQLite jobs, download — **orchestrates** translation.
+"""FastAPI service: auth, per-user storage, jobs, download — **orchestrates** translation.
 
 This file is intentionally thin: all per-format intelligence lives in
 ``bhashini_translate`` (format drivers + pipeline). PDF-specific MuPDF code lives in
@@ -13,14 +13,17 @@ HTTP (for walkthroughs)
 Job lifecycle for ``/api/jobs`` only
 ---------------------------------------------------------------------------
 1. **POST /api/jobs** — multipart upload + language fields + optional PDF tuning.
-2. **Store** — save bytes under ``var/backend/uploads/``, hash for dedupe, insert
-   SQLite row ``queued``.
+2. **Store** — save bytes under the signed-in user's ``users/<id>/1) input/``, hash for
+   dedupe, insert a ``queued`` row (PostgreSQL via ``DATABASE_URL``, else SQLite).
 3. **Queue** — push job id to ``_job_queue``; startup also re-queues stuck ``running``.
 4. **Worker** — ``_job_worker`` pulls ids; ``asyncio.to_thread`` runs ``_run_translation_job``
    so the event loop stays free for polling clients.
 5. **Translate** — ``_run_translation_job`` calls ``translate_file`` (same entry point as CLI).
-6. **GET /api/jobs/{id}** — poll status, elapsed time, queue position.
+6. **GET /api/jobs/{id}** — poll status, real progress %, stage, elapsed time, queue position.
 7. **GET /api/jobs/{id}/download** — stream finished file with a sensible MIME type.
+
+Every ``/api/jobs*`` and ``/api/translate/json`` route requires a login (cookie session,
+see ``server/auth.py``); a job is only visible to its owner (others get 404).
 
 See also the repo **README.md** (running the app + JSON API).
 """
@@ -32,7 +35,6 @@ import json
 import tempfile
 import os
 import shutil
-import sqlite3
 import time
 import uuid
 from dataclasses import dataclass
@@ -41,7 +43,7 @@ from typing import Any, Literal, Optional
 
 import logging
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
@@ -53,8 +55,12 @@ from bhashini_translate.languages import (
     tesseract_lang_from_iso,
     tesseract_langs_all,
 )
+from bhashini_translate import progress as _progress
 from bhashini_translate.pipeline import translate_file
 from bhashini_translate.translator import Translator
+from sqlalchemy import and_, func, insert, select, update
+
+from backend.server import audit, auth, db, storage
 
 MODEL_ID = Translator.MODEL_ID
 
@@ -86,11 +92,10 @@ def _get_translator() -> Translator:
 
 
 ROOT = Path(__file__).resolve().parents[1]
-STORAGE_ROOT = ROOT / "var" / "backend"
-UPLOADS_DIR = STORAGE_ROOT / "uploads"
-OUTPUTS_DIR = STORAGE_ROOT / "outputs"
-JOB_LOGS_DIR = STORAGE_ROOT / "job_logs"
-DB_PATH = STORAGE_ROOT / "jobs.sqlite3"
+STORAGE_ROOT = db.STORAGE_ROOT
+# Scratch space for the synchronous /api/translate/json endpoint only.
+# Real jobs live under the owning user's folder (see server/storage.py).
+SCRATCH_DIR = STORAGE_ROOT / "scratch"
 
 # Result of the start-up self-check (fonts / OCR / translator), refreshed
 # once at boot by _startup(). None until the first check finishes.
@@ -99,53 +104,13 @@ _self_check_result: dict[str, Any] | None = None
 
 def _init_dirs() -> None:
     STORAGE_ROOT.mkdir(parents=True, exist_ok=True)
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
-    JOB_LOGS_DIR.mkdir(parents=True, exist_ok=True)
-
-
-def _db() -> sqlite3.Connection:
-    _init_dirs()
-    con = sqlite3.connect(DB_PATH)
-    con.row_factory = sqlite3.Row
-    return con
+    SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
+    storage.USERS_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def _init_db() -> None:
-    with _db() as con:
-        con.execute(
-            """
-            CREATE TABLE IF NOT EXISTS jobs (
-              id TEXT PRIMARY KEY,
-              created_at REAL NOT NULL,
-              updated_at REAL NOT NULL,
-              status TEXT NOT NULL,
-              src_lang TEXT NOT NULL,
-              tgt_lang TEXT NOT NULL,
-              model_size TEXT NOT NULL,
-              orig_filename TEXT NOT NULL,
-              input_path TEXT NOT NULL,
-              input_hash TEXT,
-              output_path TEXT,
-              error TEXT,
-              t_ms INTEGER,
-              pdf_opts_json TEXT
-            );
-            """
-        )
-        con.execute("CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at DESC);")
-        # Backfill column if DB existed before we added input_hash.
-        try:
-            con.execute("ALTER TABLE jobs ADD COLUMN input_hash TEXT;")
-        except sqlite3.OperationalError:
-            pass
-        try:
-            con.execute("ALTER TABLE jobs ADD COLUMN pdf_opts_json TEXT;")
-        except sqlite3.OperationalError:
-            pass
-        con.execute(
-            "CREATE INDEX IF NOT EXISTS idx_jobs_dedupe ON jobs(input_hash, src_lang, tgt_lang, model_size, status);"
-        )
+    _init_dirs()
+    db.init_db()
 
 
 class CreateJobResponse(BaseModel):
@@ -164,6 +129,8 @@ class JobStatusResponse(BaseModel):
     t_ms: Optional[int] = None
     elapsed_ms: Optional[int] = None
     queue_position: Optional[int] = None
+    progress_pct: float = 0.0
+    stage: Optional[str] = None
     out_path: Optional[str] = None
     download_url: Optional[str] = None
     error: Optional[str] = None
@@ -221,7 +188,8 @@ class TranslateJsonResponse(BaseModel):
     document: Any
 
 
-app = FastAPI(title="Bhashini Translator API", version="0.1.0")
+app = FastAPI(title="Multi-File Format Translator API", version="0.2.0")
+app.include_router(auth.router)
 log = logging.getLogger("backend")
 
 # Simple in-process job queue so translation work doesn't block the event loop.
@@ -278,18 +246,20 @@ async def _startup():
         log.exception("Self-check itself crashed (not just failed) at startup.")
         _self_check_result = {"ok": False, "error": "self-check crashed; see logs"}
     # Recover from crashes/reloads: move any in-progress jobs back to queued.
-    with _db() as con:
+    with db.begin() as con:
         con.execute(
-            "UPDATE jobs SET status='queued', updated_at=? WHERE status='running'",
-            (time.time(),),
+            update(db.jobs)
+            .where(db.jobs.c.status == "running")
+            .values(status="queued", updated_at=time.time(), progress_pct=0.0, stage=None)
         )
         rows = con.execute(
-            "SELECT id FROM jobs WHERE status='queued' ORDER BY created_at ASC"
-        ).fetchall()
+            select(db.jobs.c.id).where(db.jobs.c.status == "queued").order_by(db.jobs.c.created_at)
+        ).all()
     asyncio.create_task(_job_worker(), name="job-worker")
     # Enqueue existing queued jobs.
     for r in rows:
-        await _job_queue.put(r["id"])
+        await _job_queue.put(r[0])
+    audit.record("app.startup", db=db.get_engine().dialect.name)
 
 
 async def _job_worker():
@@ -309,7 +279,7 @@ async def _job_worker():
             _job_queue.task_done()
 
 
-def _job_row_to_status(row: sqlite3.Row) -> JobStatusResponse:
+def _job_row_to_status(row: Any) -> JobStatusResponse:
     out_path = row["output_path"]
     download_url = f"/api/jobs/{row['id']}/download" if out_path else None
     now = time.time()
@@ -323,17 +293,17 @@ def _job_row_to_status(row: sqlite3.Row) -> JobStatusResponse:
     if row["status"] == "running":
         queue_position = 0
     elif row["status"] == "queued":
-        with _db() as con:
+        with db.begin() as con:
             ahead = con.execute(
-                """
-                SELECT COUNT(*) AS c
-                FROM jobs
-                WHERE status='queued' AND created_at < ?
-                """,
-                (row["created_at"],),
-            ).fetchone()["c"]
+                select(func.count())
+                .select_from(db.jobs)
+                .where(and_(db.jobs.c.status == "queued", db.jobs.c.created_at < row["created_at"]))
+            ).scalar_one()
         queue_position = int(ahead) + 1
 
+    pct = float(row["progress_pct"] or 0.0)
+    if row["status"] == "succeeded":
+        pct = 100.0
     return JobStatusResponse(
         job_id=row["id"],
         status=row["status"],
@@ -346,7 +316,10 @@ def _job_row_to_status(row: sqlite3.Row) -> JobStatusResponse:
         t_ms=row["t_ms"],
         elapsed_ms=elapsed_ms,
         queue_position=queue_position,
-        out_path=out_path,
+        progress_pct=pct,
+        stage=row["stage"],
+        # Never expose server paths to the browser.
+        out_path=Path(out_path).name if out_path else None,
         download_url=download_url,
         error=row["error"],
     )
@@ -357,11 +330,11 @@ def _safe_filename(name: str) -> str:
     return os.path.basename(name).replace("\x00", "")
 
 
-def _write_upload(job_id: str, upload: UploadFile) -> Path:
-    _init_dirs()
+def _write_upload(user_id: str, job_id: str, upload: UploadFile) -> Path:
+    """Save the upload into the user's own ``1) input/`` folder."""
     filename = _safe_filename(upload.filename or "input.bin")
     ext = Path(filename).suffix
-    dst = UPLOADS_DIR / f"{job_id}{ext}"
+    dst = storage.user_dirs(user_id)["input"] / f"{job_id}{ext}"
     with dst.open("wb") as f:
         shutil.copyfileobj(upload.file, f)
     return dst
@@ -427,7 +400,7 @@ def _translate_json_sync(
         text = json.dumps(document, ensure_ascii=False)
 
     _init_dirs()
-    work = Path(tempfile.mkdtemp(prefix="json-inline-", dir=str(OUTPUTS_DIR)))
+    work = Path(tempfile.mkdtemp(prefix="json-inline-", dir=str(SCRATCH_DIR)))
     in_path = work / "input.json"
     try:
         in_path.write_text(text + ("" if text.endswith("\n") else "\n"), encoding="utf-8")
@@ -447,7 +420,7 @@ def _translate_json_sync(
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _pdf_opts_dict_from_job_row(row: sqlite3.Row) -> dict | None:
+def _pdf_opts_dict_from_job_row(row: Any) -> dict | None:
     raw = row["pdf_opts_json"] if row["pdf_opts_json"] else ""
     if not raw.strip():
         return None
@@ -464,7 +437,7 @@ def _pdf_opts_dict_from_job_row(row: sqlite3.Row) -> dict | None:
     return out or None
 
 
-def _pdf_raw_opts_dict_from_job_row(row: sqlite3.Row) -> dict[str, Any]:
+def _pdf_raw_opts_dict_from_job_row(row: Any) -> dict[str, Any]:
     """Parse the `pdf_opts_json` column into a dict (or empty dict)."""
     raw = row["pdf_opts_json"] if row["pdf_opts_json"] else ""
     if not raw.strip():
@@ -478,29 +451,52 @@ def _pdf_raw_opts_dict_from_job_row(row: sqlite3.Row) -> dict[str, Any]:
 
 def _update_job(job_id: str, **fields) -> None:
     fields["updated_at"] = time.time()
-    cols = ", ".join([f"{k}=?" for k in fields.keys()])
-    vals = list(fields.values()) + [job_id]
-    with _db() as con:
-        con.execute(f"UPDATE jobs SET {cols} WHERE id=?", vals)
+    with db.begin() as con:
+        con.execute(update(db.jobs).where(db.jobs.c.id == job_id).values(**fields))
+
+
+class _ProgressWriter:
+    """Persist pipeline progress for one job, throttled to ~2 writes/second."""
+
+    def __init__(self, job_id: str) -> None:
+        self.job_id = job_id
+        self._last_t = 0.0
+        self._last_stage: Optional[str] = None
+        self._last_pct = -1.0
+
+    def __call__(self, stage: str, done: int, total: int) -> None:
+        pct = round(_progress.percent(stage, done, total), 1)
+        now = time.monotonic()
+        stage_changed = stage != self._last_stage
+        if not stage_changed and (now - self._last_t < 0.5 or pct <= self._last_pct):
+            return
+        self._last_t, self._last_stage, self._last_pct = now, stage, max(pct, self._last_pct)
+        try:
+            _update_job(self.job_id, progress_pct=max(pct, 0.0), stage=stage)
+        except Exception:
+            log.exception("progress write failed for job %s", self.job_id)
 
 
 def _run_translation_job(job_id: str) -> None:
-    """Worker thread: load job row → ``translate_file`` → update SQLite to succeeded/failed."""
-    with _db() as con:
-        row = con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-        if row is None:
-            return
+    """Worker thread: load job row -> ``translate_file`` -> update DB to succeeded/failed."""
+    with db.begin() as con:
+        row = con.execute(select(db.jobs).where(db.jobs.c.id == job_id)).mappings().first()
+    if row is None:
+        return
+    user_id = row["user_id"]
+    if not user_id:
+        _update_job(job_id, status="failed", error="Job has no owner (created before accounts existed).")
+        return
 
-    _update_job(job_id, status="running", error=None)
+    _update_job(job_id, status="running", error=None, progress_pct=0.0, stage="extract")
     t0 = time.perf_counter()
 
-    # Per-job log file: every log.info/.warning from bhashini_translate
-    # (extraction/translation stage timings, which PDF path handler.py
-    # routed to, OCR warnings, etc.) during this job lands in its own file
-    # instead of being interleaved with every other job in the shared
-    # server log — see JOB_LOGS_DIR. Removed again in the `finally` below
-    # so it doesn't leak onto later, unrelated jobs.
-    job_log_path = JOB_LOGS_DIR / f"{job_id}.log"
+    # Per-job log file inside the owner's own ``3) log/`` folder: every log
+    # line from bhashini_translate (stage timings, PDF path chosen, OCR
+    # warnings) for this job lands there instead of one shared server log.
+    # Removed again in the `finally` so it doesn't leak onto later jobs.
+    dirs = storage.user_dirs(user_id)
+    job_log_path = dirs["log"] / f"{job_id}.log"
     job_handler = logging.FileHandler(job_log_path, encoding="utf-8")
     job_handler.setFormatter(
         logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -510,17 +506,17 @@ def _run_translation_job(job_id: str) -> None:
     pipeline_logger.addHandler(job_handler)
     job_log = logging.getLogger("bhashini_translate.job")
 
+    src = row["src_lang"]
+    tgt = row["tgt_lang"]
     try:
-        input_path = row["input_path"]
-        src = row["src_lang"]
-        tgt = row["tgt_lang"]
-        out_dir = str(OUTPUTS_DIR / job_id)
+        input_path = storage.resolve(row["input_path"])
+        out_dir = dirs["output"] / job_id
         translator = _get_translator()
         pdf_opts = _pdf_opts_dict_from_job_row(row)
         raw_pdf_opts = _pdf_raw_opts_dict_from_job_row(row)
 
         # OCR for scanned PDFs is stored inside `pdf_opts_json`, because the
-        # jobs table already has only that one column for PDF-specific knobs.
+        # jobs table has only that one column for PDF-specific knobs.
         ocr = str(raw_pdf_opts.get("ocr", "0")) == "1"
         ocr_all = str(raw_pdf_opts.get("ocr_all", "0")) == "1"
         force_ocr = str(raw_pdf_opts.get("force_ocr", "0")) == "1"
@@ -529,27 +525,50 @@ def _run_translation_job(job_id: str) -> None:
             ocr_lang = tesseract_langs_all() if ocr_all else tesseract_lang_from_iso(src)
         job_log.info(
             "job=%s start input=%s src=%s tgt=%s ocr=%s ocr_all=%s force_ocr=%s",
-            job_id, input_path, src, tgt, ocr, ocr_all, force_ocr,
+            job_id, row["orig_filename"], src, tgt, ocr, ocr_all, force_ocr,
         )
-        written = translate_file(
-            input_path=input_path,
-            out_dir=out_dir,
-            src=src,
-            targets=[tgt],
-            translator=translator,
-            pdf_opts=pdf_opts,
-            ocr=ocr,
-            ocr_lang=ocr_lang,
-            force_ocr=force_ocr,
-        )
+        with _progress.listen(_ProgressWriter(job_id)):
+            written = translate_file(
+                input_path=str(input_path),
+                out_dir=str(out_dir),
+                src=src,
+                targets=[tgt],
+                translator=translator,
+                pdf_opts=pdf_opts,
+                ocr=ocr,
+                ocr_lang=ocr_lang,
+                force_ocr=force_ocr,
+            )
         out_path = written[tgt]
         t_ms = int((time.perf_counter() - t0) * 1000)
         job_log.info("job=%s succeeded total_ms=%d output=%s", job_id, t_ms, out_path)
-        _update_job(job_id, status="succeeded", output_path=out_path, t_ms=t_ms)
+        _update_job(
+            job_id,
+            status="succeeded",
+            output_path=storage.to_rel(out_path),
+            t_ms=t_ms,
+            progress_pct=100.0,
+            stage="done",
+        )
+        audit.record("job.succeeded", user_id=user_id, job_id=job_id, t_ms=t_ms, src=src, tgt=tgt)
+        storage.append_execution_log(
+            user_id,
+            {"job_id": job_id, "file": row["orig_filename"], "src": src, "tgt": tgt,
+             "status": "succeeded", "total_ms": t_ms},
+        )
     except Exception as e:
         t_ms = int((time.perf_counter() - t0) * 1000)
         job_log.exception("job=%s failed after total_ms=%d", job_id, t_ms)
-        _update_job(job_id, status="failed", error=str(e))
+        _update_job(job_id, status="failed", error=str(e), t_ms=t_ms)
+        audit.record("job.failed", user_id=user_id, job_id=job_id, t_ms=t_ms, error=str(e)[:500])
+        try:
+            storage.append_execution_log(
+                user_id,
+                {"job_id": job_id, "file": row["orig_filename"], "src": src, "tgt": tgt,
+                 "status": "failed", "total_ms": t_ms, "error": str(e)[:300]},
+            )
+        except Exception:
+            log.exception("could not append execution log")
     finally:
         pipeline_logger.removeHandler(job_handler)
         job_handler.close()
@@ -602,7 +621,7 @@ def model_sizes():
 
 
 @app.post("/api/translate/json", response_model=TranslateJsonResponse)
-async def translate_json(body: TranslateJsonRequest):
+async def translate_json(body: TranslateJsonRequest, user: dict = Depends(auth.require_user)):
     """Translate human-readable string values inside JSON (synchronous; no job queue).
 
     **Request:** JSON with target language (``to`` or ``output_language``, etc.) and
@@ -645,8 +664,9 @@ async def create_job(
     ocr: bool = Form(False),
     ocr_all: bool = Form(False),
     force_ocr: bool = Form(False),
+    user: dict = Depends(auth.require_user),
 ):
-    """Create job: validate form → save upload → dedupe by hash → INSERT → enqueue."""
+    """Create job: validate form -> save upload -> dedupe by hash -> INSERT -> enqueue."""
     # Debug/compat: some clients may post different field names.
     if not to:
         form = await request.form()
@@ -666,103 +686,102 @@ async def create_job(
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    _init_db()
+    _init_dirs()
+    user_id = user["id"]
     tmp_job_id = str(uuid.uuid4())
-    upload_path = _write_upload(tmp_job_id, file)
+    upload_path = _write_upload(user_id, tmp_job_id, file)
     input_hash = _sha256(upload_path)
+    orig_name = _safe_filename(file.filename or "input.bin")
+    pdf_opts_json = _normalize_pdf_opts_for_upload(
+        orig_name, pdf_tamil_font, pdf_fit, ocr=ocr, ocr_all=ocr_all, force_ocr=force_ocr,
+    )
 
-    # Dedupe: if an identical job is already queued/running, return it.
-    with _db() as con:
-        pdf_opts_json = _normalize_pdf_opts_for_upload(
-            _safe_filename(file.filename or "input.bin"),
-            pdf_tamil_font,
-            pdf_fit,
-            ocr=ocr,
-            ocr_all=ocr_all,
-            force_ocr=force_ocr,
-        )
+    # Dedupe (this user only): identical job already queued/running -> return it.
+    with db.begin() as con:
         existing = con.execute(
-            """
-            SELECT * FROM jobs
-            WHERE input_hash=? AND src_lang=? AND tgt_lang=? AND model_size=?
-              AND IFNULL(pdf_opts_json, '')=?
-              AND status IN ('queued','running')
-            ORDER BY created_at DESC LIMIT 1
-            """,
-            (input_hash, src_iso, tgt_iso, model_size, pdf_opts_json),
-        ).fetchone()
-        if existing is not None:
-            # Cleanup unused upload; job already in progress.
-            try:
-                upload_path.unlink(missing_ok=True)  # type: ignore[arg-type]
-            except Exception:
-                pass
-            return {"job_id": existing["id"]}
+            select(db.jobs.c.id)
+            .where(
+                db.jobs.c.user_id == user_id,
+                db.jobs.c.input_hash == input_hash,
+                db.jobs.c.src_lang == src_iso,
+                db.jobs.c.tgt_lang == tgt_iso,
+                db.jobs.c.model_size == model_size,
+                func.coalesce(db.jobs.c.pdf_opts_json, "") == pdf_opts_json,
+                db.jobs.c.status.in_(["queued", "running"]),
+            )
+            .order_by(db.jobs.c.created_at.desc())
+            .limit(1)
+        ).first()
+    if existing is not None:
+        upload_path.unlink(missing_ok=True)
+        return {"job_id": existing[0]}
 
     job_id = tmp_job_id
-
     now = time.time()
-    pdf_opts_json = _normalize_pdf_opts_for_upload(
-        _safe_filename(file.filename or "input.bin"),
-        pdf_tamil_font,
-        pdf_fit,
-        ocr=ocr,
-        ocr_all=ocr_all,
-        force_ocr=force_ocr,
-    )
-    with _db() as con:
+    with db.begin() as con:
         con.execute(
-            """
-            INSERT INTO jobs (id, created_at, updated_at, status, src_lang, tgt_lang, model_size, orig_filename, input_path, input_hash, pdf_opts_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                job_id,
-                now,
-                now,
-                "queued",
-                src_iso,
-                tgt_iso,
-                model_size,
-                _safe_filename(file.filename or "input.bin"),
-                str(upload_path),
-                input_hash,
-                pdf_opts_json or None,
-            ),
+            insert(db.jobs).values(
+                id=job_id,
+                user_id=user_id,
+                created_at=now,
+                updated_at=now,
+                status="queued",
+                src_lang=src_iso,
+                tgt_lang=tgt_iso,
+                model_size=model_size,
+                orig_filename=orig_name,
+                input_path=storage.to_rel(upload_path),
+                input_hash=input_hash,
+                pdf_opts_json=pdf_opts_json or None,
+                progress_pct=0.0,
+            )
         )
-
+    audit.record(
+        "job.created", user_id=user_id, ip=auth.client_ip(request),
+        job_id=job_id, file=orig_name, src=src_iso, tgt=tgt_iso,
+    )
     await _job_queue.put(job_id)
     return {"job_id": job_id}
 
 
+def _owned_job(job_id: str, user: dict) -> Any:
+    """Load a job only if it belongs to ``user``. Others get 404, never 403,
+    so job ids can't be probed for existence."""
+    with db.begin() as con:
+        row = con.execute(
+            select(db.jobs).where(db.jobs.c.id == job_id, db.jobs.c.user_id == user["id"])
+        ).mappings().first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return row
+
+
 @app.get("/api/jobs", response_model=ListJobsResponse)
-def list_jobs(limit: int = 50):
-    with _db() as con:
+def list_jobs(limit: int = 50, user: dict = Depends(auth.require_user)):
+    with db.begin() as con:
         rows = con.execute(
-            "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?",
-            (max(1, min(int(limit), 200)),),
-        ).fetchall()
+            select(db.jobs)
+            .where(db.jobs.c.user_id == user["id"])
+            .order_by(db.jobs.c.created_at.desc())
+            .limit(max(1, min(int(limit), 200)))
+        ).mappings().all()
     return {"jobs": [_job_row_to_status(r) for r in rows]}
 
 
 @app.get("/api/jobs/{job_id}", response_model=JobStatusResponse)
-def job_status(job_id: str):
-    with _db() as con:
-        row = con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Job not found")
-    return _job_row_to_status(row)
+def job_status(job_id: str, user: dict = Depends(auth.require_user)):
+    return _job_row_to_status(_owned_job(job_id, user))
 
 
 @app.get("/api/jobs/{job_id}/download")
-def job_download(job_id: str):
-    with _db() as con:
-        row = con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Job not found")
+def job_download(job_id: str, user: dict = Depends(auth.require_user)):
+    row = _owned_job(job_id, user)
     if row["status"] != "succeeded" or not row["output_path"]:
         raise HTTPException(status_code=400, detail="Job not completed")
-    p = Path(row["output_path"])
+    try:
+        p = storage.resolve(row["output_path"])
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Output file missing")
     if not p.exists():
         raise HTTPException(status_code=404, detail="Output file missing")
     # Correct MIME lets browsers render PDF in <iframe> / <object> (octet-stream often shows blank).
@@ -780,3 +799,12 @@ def job_download(job_id: str):
     }.get(ext, "application/octet-stream")
     return FileResponse(path=str(p), filename=p.name, media_type=media)
 
+
+@app.get("/api/admin/audit")
+def admin_audit(limit: int = 100, _admin: dict = Depends(auth.require_admin)):
+    """Most recent master-log rows (admins only)."""
+    with db.begin() as con:
+        rows = con.execute(
+            select(db.audit_log).order_by(db.audit_log.c.id.desc()).limit(max(1, min(int(limit), 500)))
+        ).mappings().all()
+    return {"events": [dict(r) for r in rows]}

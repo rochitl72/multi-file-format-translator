@@ -18,6 +18,7 @@ from .iiith_onemtbig import (
     onemt_lang_key,
     split_into_sentence_chunks,
 )
+from . import progress
 from .languages import normalize_lang
 
 log = logging.getLogger(__name__)
@@ -211,14 +212,21 @@ class Translator:
         if not all_model_inputs:
             return ["" if (not t or not t.strip()) else t for t in texts]
 
-        raw_translations = [
-            self._sp.decode(r.hypotheses[0])
-            for r in self._ct2.translate_iterable(
+        # translate_iterable is lazy, so counting results as they arrive gives
+        # genuine progress (one tick per model input), not a time-based guess.
+        total = len(all_model_inputs)
+        progress.report("translate", 0, total)
+        raw_translations = []
+        for i, r in enumerate(
+            self._ct2.translate_iterable(
                 all_model_inputs,
                 beam_size=self.beam_size,
                 replace_unknowns=True,
-            )
-        ]
+            ),
+            start=1,
+        ):
+            raw_translations.append(self._sp.decode(r.hypotheses[0]))
+            progress.report("translate", i, total)
 
         start = 0
         translations: list[str] = []

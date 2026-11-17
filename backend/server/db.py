@@ -1,0 +1,169 @@
+"""Database layer (SQLAlchemy Core) — PostgreSQL in production, SQLite by default.
+
+Set ``DATABASE_URL`` to switch engines with no code change, e.g.::
+
+    DATABASE_URL=postgresql+psycopg://translator:SECRET@db-host:5432/translator
+
+When unset, a SQLite file under ``var/backend/app.sqlite3`` is used so the
+app runs on a machine with no database server (dev, or before Postgres exists).
+
+Tables
+------
+users      accounts + password hash (argon2id) + role
+sessions   server-side login sessions; only a SHA-256 of the cookie token is stored
+jobs       translation jobs, each owned by a user, with real progress columns
+audit_log  master application log (auth events, job lifecycle) with JSON detail
+
+Timestamps are Unix epoch floats (same convention the jobs table always used).
+"""
+from __future__ import annotations
+
+import os
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    Column,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    Text,
+    create_engine,
+    event,
+)
+from sqlalchemy.engine import Connection, Engine
+
+ROOT = Path(__file__).resolve().parents[2]
+STORAGE_ROOT = Path(os.environ.get("BHASHINI_STORAGE_ROOT", ROOT / "var" / "backend"))
+
+metadata = MetaData()
+
+users = Table(
+    "users",
+    metadata,
+    Column("id", String(36), primary_key=True),  # uuid4; also the folder name on disk
+    Column("email", String(320), nullable=False, unique=True),  # stored lower-case
+    Column("display_name", String(200), nullable=False, default=""),
+    Column("password_hash", Text, nullable=False),
+    Column("role", String(16), nullable=False, default="user"),  # 'user' | 'admin'
+    Column("is_active", Boolean, nullable=False, default=True),
+    Column("created_at", Float, nullable=False),
+    Column("last_login_at", Float),
+)
+
+sessions = Table(
+    "sessions",
+    metadata,
+    Column("token_hash", String(64), primary_key=True),
+    Column("user_id", String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("created_at", Float, nullable=False),
+    Column("expires_at", Float, nullable=False),
+    Column("last_seen_at", Float, nullable=False),
+    Column("ip", String(64)),
+    Column("user_agent", String(300)),
+    Index("idx_sessions_user", "user_id"),
+)
+
+jobs = Table(
+    "jobs",
+    metadata,
+    Column("id", String(36), primary_key=True),
+    Column("user_id", String(36), ForeignKey("users.id", ondelete="SET NULL")),
+    Column("created_at", Float, nullable=False),
+    Column("updated_at", Float, nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("src_lang", String(16), nullable=False),
+    Column("tgt_lang", String(16), nullable=False),
+    Column("model_size", String(64), nullable=False),
+    Column("orig_filename", Text, nullable=False),
+    Column("input_path", Text, nullable=False),  # relative to STORAGE_ROOT
+    Column("input_hash", String(64)),
+    Column("output_path", Text),  # relative to STORAGE_ROOT
+    Column("error", Text),
+    Column("t_ms", BigInteger),
+    Column("pdf_opts_json", Text),
+    Column("progress_pct", Float, nullable=False, default=0.0),
+    Column("stage", String(32)),
+    Index("idx_jobs_user_created", "user_id", "created_at"),
+    Index("idx_jobs_dedupe", "user_id", "input_hash", "src_lang", "tgt_lang", "status"),
+)
+
+audit_log = Table(
+    "audit_log",
+    metadata,
+    Column("id", BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True),
+    Column("ts", Float, nullable=False),
+    Column("user_id", String(36)),  # no FK: keep history if a user is deleted
+    Column("event", String(64), nullable=False),
+    Column("ip", String(64)),
+    Column("detail", JSON),
+    Index("idx_audit_ts", "ts"),
+    Index("idx_audit_user_ts", "user_id", "ts"),
+)
+
+_engine: Engine | None = None
+
+
+def database_url() -> str:
+    url = os.environ.get("DATABASE_URL", "").strip()
+    if url:
+        # Heroku-style "postgres://" is not understood by SQLAlchemy 2.
+        if url.startswith("postgres://"):
+            url = "postgresql+psycopg://" + url[len("postgres://"):]
+        elif url.startswith("postgresql://"):
+            url = "postgresql+psycopg://" + url[len("postgresql://"):]
+        return url
+    STORAGE_ROOT.mkdir(parents=True, exist_ok=True)
+    return f"sqlite:///{STORAGE_ROOT / 'app.sqlite3'}"
+
+
+def is_sqlite() -> bool:
+    return database_url().startswith("sqlite")
+
+
+def get_engine() -> Engine:
+    global _engine
+    if _engine is None:
+        url = database_url()
+        if url.startswith("sqlite"):
+            eng = create_engine(url, connect_args={"check_same_thread": False, "timeout": 30})
+
+            @event.listens_for(eng, "connect")
+            def _pragmas(dbapi_con, _rec):  # noqa: ANN001
+                cur = dbapi_con.cursor()
+                cur.execute("PRAGMA foreign_keys=ON")
+                cur.execute("PRAGMA journal_mode=WAL")
+                cur.close()
+
+            _engine = eng
+        else:
+            _engine = create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=10)
+    return _engine
+
+
+def reset_engine() -> None:
+    """Drop the cached engine (tests point DATABASE_URL elsewhere)."""
+    global _engine
+    if _engine is not None:
+        _engine.dispose()
+    _engine = None
+
+
+def init_db() -> None:
+    """Create any missing tables. Safe to call on every start."""
+    metadata.create_all(get_engine())
+
+
+@contextmanager
+def begin() -> Iterator[Connection]:
+    """A connection inside a transaction (commits on success, rolls back on error)."""
+    with get_engine().begin() as con:
+        yield con

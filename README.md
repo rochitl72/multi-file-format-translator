@@ -419,3 +419,44 @@ The IIITH onemtbig multilingual NMT model is included under its original
 license; see `bhashini_iiith-2/`. Frontend third-party attributions are in
 `frontend/ATTRIBUTIONS.md`. Application code in `backend/` and `frontend/` is
 part of the multi-file format translator deliverable for RBG LABS.
+
+## Accounts, database and per-user storage
+
+Every `/api/jobs*` and `/api/translate/json` call needs a signed-in user (HttpOnly
+cookie session). A job is only visible to the account that created it.
+
+**Database.** `DATABASE_URL` selects the engine; with it unset the app uses
+`var/backend/app.sqlite3`, so nothing has to be installed to run it.
+
+```bash
+# when PostgreSQL exists (tables are created on first start):
+export DATABASE_URL='postgresql+psycopg://translator:SECRET@db-host:5432/translator'
+```
+
+Tables: `users`, `sessions`, `jobs`, `audit_log` (master application log: sign-ins,
+job created/succeeded/failed with timings). Admins can read it at `GET /api/admin/audit`.
+SQLite data is **not** migrated automatically when you switch to Postgres.
+
+**Per-user folders** (`BHASHINI_STORAGE_ROOT`, default `var/backend/`):
+
+```
+users/<user-uuid>/1) input/    original uploads
+users/<user-uuid>/2) output/   translated files, one sub-folder per job
+users/<user-uuid>/3) log/      <job>.log per job + execution_log.jsonl
+```
+
+**Accounts.** The first account registered becomes admin. Settings (environment):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BHASHINI_ALLOW_REGISTRATION` | `1` | `0` closes self-sign-up; create users with the CLI |
+| `BHASHINI_COOKIE_SECURE` | `0` | set `1` once served over HTTPS |
+| `BHASHINI_SESSION_DAYS` | `7` | login lifetime |
+| `BHASHINI_TRUST_PROXY` | `0` | `1` to read the client IP from `X-Forwarded-For` |
+
+```bash
+PYTHONPATH=.:backend python -m backend.server.manage create-user alice@example.com --admin
+PYTHONPATH=.:backend python -m backend.server.manage list-users
+```
+
+Tests (no GPU/model needed): `PYTHONPATH=.:backend pytest tests`.

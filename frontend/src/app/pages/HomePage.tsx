@@ -1,27 +1,27 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { Download, Activity, Clock } from 'lucide-react';
+import { Download, Activity, LogOut } from 'lucide-react';
 import { motion } from 'motion/react';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Label } from '../components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import logo from '../../imports/logo.png';
-import { apiBaseUrl, translateFile } from '../lib/api';
+import { apiBaseUrl, translateFile, UnauthorizedError } from '../lib/api';
 import type { TranslateProgress } from '../lib/api';
-import { translationProgressPercent, type ProgressPhase } from '../lib/translationProgress';
-import { TranslationProgressRing } from '../components/TranslationProgressRing';
+import { progressLabel, translationProgressPercent, type ProgressPhase } from '../lib/translationProgress';
+import { useAuth } from '../lib/auth';
 import type { ViewLocationState } from './ViewPage';
 
 export default function HomePage() {
   const navigate = useNavigate();
-  /** Wall-clock job duration from API (`t_ms`) after success; cleared on new run. */
-  const [lastRunDurationMs, setLastRunDurationMs] = useState<number | null>(null);
+  const { user, setUser, signOut } = useAuth();
   const [progressPhase, setProgressPhase] = useState<ProgressPhase>('idle');
   const [pollMeta, setPollMeta] = useState<{
     status?: string;
     queue_position?: number | null;
-    elapsed_ms?: number;
+    progress_pct?: number;
+    stage?: string | null;
   }>({});
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fromLang, setFromLang] = useState('en');
@@ -80,32 +80,7 @@ export default function HomePage() {
   const isPdf = selectedFile?.name?.toLowerCase().endsWith('.pdf') ?? false;
 
   const progressPercent = translationProgressPercent(progressPhase, pollMeta);
-  const showRingBusy = isBusy || (progressPhase !== 'idle' && progressPhase !== 'done' && progressPhase !== 'error');
-
-  function fmtElapsed(ms?: number) {
-    if (ms == null || ms < 0) return '—';
-    if (ms < 1000) return `${Math.round(ms)} ms`;
-    const totalSec = Math.round(ms / 1000);
-    const mm = Math.floor(totalSec / 60);
-    const ss = totalSec % 60;
-    if (mm > 0) return `${mm}m ${ss}s`;
-    return `${ss}s`;
-  }
-
-  const timeDisplay = useMemo(() => {
-    if (progressPhase === 'idle') return '—';
-    if (progressPhase === 'error') return '—';
-    if (progressPhase === 'done' && lastRunDurationMs != null) {
-      return fmtElapsed(lastRunDurationMs);
-    }
-    if (pollMeta.elapsed_ms != null && progressPhase !== 'done') {
-      return fmtElapsed(pollMeta.elapsed_ms);
-    }
-    if (isBusy || progressPhase === 'uploading' || progressPhase === 'created') {
-      return '…';
-    }
-    return '—';
-  }, [progressPhase, lastRunDurationMs, pollMeta.elapsed_ms, isBusy]);
+  const statusLabel = progressLabel(progressPhase, pollMeta);
 
   function onTranslateProgress(p: TranslateProgress) {
     if (p.phase === 'created') {
@@ -117,7 +92,8 @@ export default function HomePage() {
       setPollMeta({
         status: p.status,
         queue_position: p.queue_position,
-        elapsed_ms: p.elapsed_ms,
+        progress_pct: p.progress_pct,
+        stage: p.stage,
       });
     }
   }
@@ -130,7 +106,6 @@ export default function HomePage() {
 
     setIsBusy(true);
     setCompletedView(null);
-    setLastRunDurationMs(null);
     setLastError(null);
     setProgressPhase('uploading');
     setPollMeta({});
@@ -148,7 +123,6 @@ export default function HomePage() {
         },
         onTranslateProgress,
       );
-      setLastRunDurationMs(resp.t_ms);
       setProgressPhase('done');
       setCompletedView({
         downloadUrl: resp.download_url,
@@ -156,8 +130,11 @@ export default function HomePage() {
         translatedFilename: selectedFile.name,
       });
     } catch (e) {
-      setLastRunDurationMs(null);
-      setProgressPhase('error');
+        setProgressPhase('error');
+      if (e instanceof UnauthorizedError) {
+        setUser(null); // session expired -> route guard sends us to /login
+        return;
+      }
       const msg = e instanceof Error ? e.message : 'Translation failed';
       setLastError(msg);
     } finally {
@@ -193,8 +170,21 @@ export default function HomePage() {
             animate={{ opacity: 1, x: 0 }}
             transition={{ duration: 0.5, delay: 0.2 }}
           >
-            Bhashini Translator - CoERS IITM
+            Multi-File Format Translator
           </motion.h1>
+          <div className="ml-auto flex items-center gap-3 text-sm text-blue-200">
+            <span className="hidden sm:inline break-all">{user?.display_name || user?.email}</span>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="border-blue-600/50 bg-blue-950/50 text-blue-50 hover:bg-blue-900/60"
+              onClick={() => void signOut()}
+            >
+              <LogOut className="mr-1.5 h-4 w-4" />
+              Sign out
+            </Button>
+          </div>
         </div>
       </header>
 
@@ -209,8 +199,7 @@ export default function HomePage() {
               onChange={(e) => {
                 setSelectedFile(e.target.files?.[0] ?? null);
                 setCompletedView(null);
-                setLastRunDurationMs(null);
-                setProgressPhase('idle');
+                            setProgressPhase('idle');
               }}
               className="block w-full max-w-full text-sm text-blue-100 file:mr-4 file:rounded-md file:border-0 file:bg-blue-600 file:px-4 file:py-2 file:text-sm file:font-medium file:text-white hover:file:bg-blue-700"
             />
@@ -382,7 +371,7 @@ export default function HomePage() {
               <CardHeader className="shrink-0 border-b border-blue-700/30 bg-blue-900/20">
                 <CardTitle className="text-white flex items-center gap-2">
                   <Activity className="h-5 w-5 text-blue-400" />
-                  IIITH onemtbig
+                  Output
                 </CardTitle>
               </CardHeader>
               <CardContent className="p-6 space-y-4 flex-1 min-h-0 overflow-y-auto">
@@ -396,33 +385,35 @@ export default function HomePage() {
                   {isBusy ? 'Translating…' : 'Translate'}
                 </Button>
 
-                <div className="bg-slate-900/50 rounded-lg p-4 border border-blue-700/30">
+                <div
+                  className="bg-slate-900/50 rounded-lg p-4 border border-blue-700/30"
+                  role="progressbar"
+                  aria-label="Translation progress"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(progressPercent)}
+                  aria-valuetext={`${Math.round(progressPercent)}% — ${statusLabel}`}
+                >
                   <div className="flex items-center justify-between gap-3 mb-2">
-                    <span className="text-blue-200 flex items-center gap-2 text-sm font-medium">
-                      <Clock className="h-4 w-4 shrink-0" />
-                      Elapsed time
+                    <span className="text-blue-200 text-sm font-medium">{statusLabel}</span>
+                    <span className="text-white text-xl tabular-nums shrink-0">
+                      {progressPhase === 'idle' || progressPhase === 'error' ? '—' : `${Math.round(progressPercent)}%`}
                     </span>
-                    <motion.span
-                      className="text-white text-xl tabular-nums shrink-0"
-                      key={timeDisplay}
-                      initial={{ scale: 1.05, color: '#60a5fa' }}
-                      animate={{ scale: 1, color: '#ffffff' }}
-                      transition={{ duration: 0.3 }}
-                    >
-                      {timeDisplay}
-                    </motion.span>
                   </div>
-                  <div className="h-2 bg-slate-800 rounded-full overflow-hidden">
+                  <div className="h-3 bg-slate-800 rounded-full overflow-hidden">
                     <motion.div
-                      className="h-full bg-gradient-to-r from-blue-500 to-blue-400"
+                      className={
+                        'h-full ' +
+                        (progressPhase === 'error'
+                          ? 'bg-red-500'
+                          : 'bg-gradient-to-r from-blue-500 to-sky-400')
+                      }
                       initial={false}
-                      animate={{ width: `${progressPercent}%` }}
+                      animate={{ width: `${progressPhase === 'error' ? 100 : progressPercent}%` }}
                       transition={{ type: 'spring', stiffness: 120, damping: 20 }}
                     />
                   </div>
                 </div>
-
-                <TranslationProgressRing percent={progressPercent} active={showRingBusy} />
 
                 <div className="grid grid-cols-1 gap-3 mt-2">
                   <div className="bg-blue-900/20 rounded-lg p-3 border border-blue-700/30">

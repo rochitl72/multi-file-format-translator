@@ -19,6 +19,72 @@ export type TranslateFileArgs = {
   forceOcr?: boolean;
 };
 
+/** Thrown when the server answers 401 so the UI can send the user to the login page. */
+export class UnauthorizedError extends Error {
+  constructor() {
+    super('Your session has expired. Please sign in again.');
+    this.name = 'UnauthorizedError';
+  }
+}
+
+export type AuthUser = {
+  id: string;
+  email: string;
+  display_name: string;
+  role: 'user' | 'admin';
+};
+
+async function authFetch(path: string, init: RequestInit = {}) {
+  return fetch(`${apiBaseUrl()}${path}`, { credentials: 'include', ...init });
+}
+
+async function readError(resp: Response): Promise<string> {
+  try {
+    const body = await resp.json();
+    if (typeof body?.detail === 'string') return body.detail;
+  } catch {
+    /* not JSON */
+  }
+  return `HTTP ${resp.status}`;
+}
+
+export async function fetchMe(): Promise<AuthUser | null> {
+  const r = await authFetch('/api/auth/me');
+  if (r.status === 401) return null;
+  if (!r.ok) throw new Error(await readError(r));
+  return (await r.json()) as AuthUser;
+}
+
+export async function fetchAuthConfig(): Promise<{ registration_open: boolean; min_password_length: number }> {
+  const r = await authFetch('/api/auth/config');
+  if (!r.ok) throw new Error(await readError(r));
+  return r.json();
+}
+
+export async function signIn(email: string, password: string): Promise<AuthUser> {
+  const r = await authFetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  if (!r.ok) throw new Error(await readError(r));
+  return r.json();
+}
+
+export async function register(email: string, password: string, displayName: string): Promise<AuthUser> {
+  const r = await authFetch('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password, display_name: displayName }),
+  });
+  if (!r.ok) throw new Error(await readError(r));
+  return r.json();
+}
+
+export async function signOut(): Promise<void> {
+  await authFetch('/api/auth/logout', { method: 'POST' });
+}
+
 export type TranslateFileResponse = {
   t_ms: number;
   out_path: string;
@@ -33,6 +99,9 @@ export type TranslateProgress =
       status: string;
       elapsed_ms?: number;
       queue_position?: number | null;
+      /** Real server-side progress, 0–100 (see backend progress.py). */
+      progress_pct?: number;
+      stage?: string | null;
     };
 
 function trimTrailingSlashes(s: string) {
@@ -88,7 +157,9 @@ export async function translateFile(
   const createResp = await fetch(`${api}/api/jobs`, {
     method: "POST",
     body: fd,
+    credentials: "include",
   });
+  if (createResp.status === 401) throw new UnauthorizedError();
   if (!createResp.ok) {
     throw new Error(`Create job failed: ${createResp.status} ${await createResp.text()}`);
   }
@@ -100,7 +171,8 @@ export async function translateFile(
   const pollEveryMs = 750;
 
   while (true) {
-    const st = await fetch(`${api}/api/jobs/${job_id}`);
+    const st = await fetch(`${api}/api/jobs/${job_id}`, { credentials: "include" });
+    if (st.status === 401) throw new UnauthorizedError();
     if (!st.ok) {
       throw new Error(`Job status failed: ${st.status} ${await st.text()}`);
     }
@@ -111,6 +183,8 @@ export async function translateFile(
       status: s.status,
       elapsed_ms: s.elapsed_ms,
       queue_position: s.queue_position,
+      progress_pct: s.progress_pct,
+      stage: s.stage,
     });
     if (s.status === "failed") {
       throw new Error(s.error || "Job failed");

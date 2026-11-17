@@ -50,6 +50,7 @@ from typing import Iterable
 from .file_formats import get_handler
 from .format_registry import _REGISTRY  # type: ignore  (used to check ext support)
 from .languages import normalize_lang
+from . import progress
 from .translator import Translator
 
 log = logging.getLogger(__name__)
@@ -142,8 +143,10 @@ def translate_file(
     )
 
     log.info("Extracting segments from %s ...", input_path)
+    progress.report("extract", 0, 1)
     t0 = time.perf_counter()
     segments, ctx = handler.extract(input_path, **extract_kwargs)
+    progress.report("extract", 1, 1)
     log.info("  %d segments extracted in %.2fs", len(segments), time.perf_counter() - t0)
 
     if extract_only:
@@ -170,7 +173,9 @@ def translate_file(
             if pdf_opts:
                 ctx_for_lang.update(pdf_opts)
 
+        progress.report("rebuild", 0, 1)
         body = handler.rebuild(translated, ctx_for_lang)
+        progress.report("rebuild", 1, 1)
 
         out_path = Path(out_dir) / tgt / rel_dir / Path(input_path).name
         out_path.parent.mkdir(parents=True, exist_ok=True)
