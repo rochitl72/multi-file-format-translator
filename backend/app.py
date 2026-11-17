@@ -58,6 +58,32 @@ from bhashini_translate.translator import Translator
 
 MODEL_ID = Translator.MODEL_ID
 
+# ---------------------------------------------------------------------------
+# Shared, warm Translator — loaded exactly once per server process instead
+# of once per job. Constructing a Translator is cheap; its _ensure_loaded()
+# call is not (it reads the CT2 model + SentencePiece model off disk and
+# moves weights onto the GPU), so every job used to pay that cost again.
+# _startup() below calls _get_translator() eagerly so the first real job
+# doesn't pay it either. Guarded by a lock because jobs run via
+# asyncio.to_thread (job worker thread) while /api/translate/json runs on
+# the event loop thread; either can be the one that triggers first load.
+# ---------------------------------------------------------------------------
+import threading as _threading
+
+_translator_lock = _threading.Lock()
+_translator: Translator | None = None
+
+
+def _get_translator() -> Translator:
+    global _translator
+    if _translator is None:
+        with _translator_lock:
+            if _translator is None:
+                t = Translator()
+                t._ensure_loaded()
+                _translator = t
+    return _translator
+
 
 ROOT = Path(__file__).resolve().parents[1]
 STORAGE_ROOT = ROOT / "var" / "backend"
@@ -221,6 +247,17 @@ app.add_middleware(
 async def _startup():
     _init_dirs()
     _init_db()
+    # Load + warm the shared Translator now, in a thread, so the model is
+    # already resident (and on the GPU, if BHASHINI_DEVICE=cuda) before the
+    # first job or request arrives rather than on it.
+    try:
+        await asyncio.to_thread(_get_translator)
+        log.info("Translator warmed at startup (device=%s)", _get_translator().device)
+    except Exception:
+        log.exception(
+            "Translator failed to warm at startup; it will load lazily on "
+            "the first job instead (and that job will be slower)."
+        )
     # Recover from crashes/reloads: move any in-progress jobs back to queued.
     with _db() as con:
         con.execute(
@@ -375,7 +412,7 @@ def _translate_json_sync(
     in_path = work / "input.json"
     try:
         in_path.write_text(text + ("" if text.endswith("\n") else "\n"), encoding="utf-8")
-        translator = Translator()
+        translator = _get_translator()
         keys = json_keys if json_keys else None
         written = translate_file(
             str(in_path),
@@ -442,7 +479,7 @@ def _run_translation_job(job_id: str) -> None:
         src = row["src_lang"]
         tgt = row["tgt_lang"]
         out_dir = str(OUTPUTS_DIR / job_id)
-        translator = Translator()
+        translator = _get_translator()
         pdf_opts = _pdf_opts_dict_from_job_row(row)
         raw_pdf_opts = _pdf_raw_opts_dict_from_job_row(row)
 
