@@ -14,7 +14,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 export PYTHONPATH="$ROOT:$ROOT/backend"
 export BHASHINI_STORAGE_ROOT="${BHASHINI_STORAGE_ROOT:-$ROOT/db/storage}"
-export BHASHINI_IIITH_ONEMT_DIR="${BHASHINI_IIITH_ONEMT_DIR:-/home/virtal_envs/bhashini_iiith-2/onemtbig/models/model_onemtbig/1}"
+MFT_HOME="${MFT_HOME:-/home/virtal_envs/multi-file-format-translator}"
+[ -f "$MFT_HOME/activate.sh" ] && source "$MFT_HOME/activate.sh"
+export BHASHINI_IIITH_ONEMT_DIR="${BHASHINI_IIITH_ONEMT_DIR:-$MFT_HOME/model/onemtbig/models/model_onemtbig/1}"
 
 if [[ -z "${DATABASE_URL:-}" ]]; then
   python "$ROOT/db/local_postgres.py" start >/dev/null

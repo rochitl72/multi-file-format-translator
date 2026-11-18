@@ -1,0 +1,8 @@
+# Non-pip parts of the runtime. Create with:
+#   micromamba create -p <ENV_DIR> -f backend/environment.yml
+#   <ENV_DIR>/bin/python -m pip install -r backend/requirements.txt
+channels: [conda-forge]
+dependencies:
+  - python=3.11
+  - nodejs=20
+  - git

@@ -326,7 +326,7 @@ Body fields:
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `BHASHINI_IIITH_ONEMT_DIR` | `docs/bhashini_iiith-2/onemtbig/models/model_onemtbig/1` | Model location (servers: set it to a folder outside the project; `start_backend.sh` defaults it to `/home/virtal_envs/bhashini_iiith-2/…/1`). |
+| `BHASHINI_IIITH_ONEMT_DIR` | `docs/bhashini_iiith-2/onemtbig/models/model_onemtbig/1` | Model location (servers: `start_backend.sh` defaults it to `/home/virtal_envs/multi-file-format-translator/model/…/1`). |
 | `BHASHINI_DEVICE` | `cpu` | Set to `cuda` to run inference on a GPU. |
 | `BHASHINI_BEAM_SIZE` | `5` | Decode beam width. `1` is roughly 3–5× faster on CPU at a small quality cost. |
 | `BHASHINI_CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated origins allowed by the FastAPI CORS middleware. |
@@ -365,7 +365,9 @@ multi-file-format-translator/
     ├── eval/ · samples/ · bhashini_iiith-2/   # evaluation, sample PDF, model bundle (weights not in git)
 ```
 
-The model weights live outside the project on a server (`/home/virtal_envs/bhashini_iiith-2`).
+On a shared server the runtime lives outside the project, in one folder:
+`/home/virtal_envs/multi-file-format-translator/{env,model,tools,activate.sh}` — see
+`backend/scripts/activate.sh`, `backend/environment.yml` and `backend/requirements.txt`.
 
 ---
 
