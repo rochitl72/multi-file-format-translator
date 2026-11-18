@@ -50,10 +50,19 @@ from typing import Iterable
 from .file_formats import get_handler
 from .format_registry import _REGISTRY  # type: ignore  (used to check ext support)
 from .languages import normalize_lang
-from . import progress
+from . import langcheck, progress
 from .translator import Translator
 
 log = logging.getLogger(__name__)
+
+
+def _safe_tess(iso: str) -> str | None:
+    try:
+        from .languages import tesseract_lang_from_iso
+
+        return tesseract_lang_from_iso(iso)
+    except Exception:
+        return None
 
 
 def _extract_kwargs(
@@ -156,6 +165,30 @@ def translate_file(
         translator = Translator()
 
     src = normalize_lang(src)
+
+    # Wrong source language? Compare the text's script with the selected language.
+    verdict = langcheck.check_source(segments, src)
+    if verdict.action == "switch":
+        log.warning("Source language corrected %s -> %s: %s", src, verdict.src, verdict.notice)
+        progress.notice(verdict.notice or "")
+        src = verdict.src
+        ocr_lang_new = ocr_lang
+        if ocr_lang_new is None or ocr_lang_new == _safe_tess(normalize_lang(extract_kwargs.get("src_lang") or "en")):
+            ocr_lang_new = None  # let _extract_kwargs derive it from the corrected language
+        extract_kwargs = _extract_kwargs(
+            handler.name,
+            columns=columns,
+            json_keys=json_keys,
+            pdf_opts=pdf_opts,
+            ocr=ocr,
+            ocr_lang=ocr_lang_new,
+            force_ocr=force_ocr,
+            src_lang=src,
+        )
+        # The page profile can change with the right language (legacy-font -> OCR),
+        # so extract again before translating.
+        segments, ctx = handler.extract(input_path, **extract_kwargs)
+
     written: dict[str, str] = {}
     for tgt_raw in targets:
         tgt = normalize_lang(tgt_raw)

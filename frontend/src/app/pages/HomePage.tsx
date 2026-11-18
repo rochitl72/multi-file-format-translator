@@ -25,6 +25,7 @@ export default function HomePage() {
     queue_position?: number | null;
     progress_pct?: number;
     stage?: string | null;
+    notice?: string | null;
   }>({});
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fromLang, setFromLang] = useState('en');
@@ -89,6 +90,7 @@ export default function HomePage() {
         queue_position: p.queue_position,
         progress_pct: p.progress_pct,
         stage: p.stage,
+        notice: p.notice,
       });
     }
   }
@@ -345,6 +347,12 @@ export default function HomePage() {
                     />
                   </div>
                 </div>
+
+                {pollMeta.notice && (
+                  <p role="status" className="rounded-lg border border-amber-500/40 bg-amber-900/20 px-3 py-2 text-xs text-amber-200 break-words">
+                    {pollMeta.notice}
+                  </p>
+                )}
 
                 <div className="grid grid-cols-1 gap-3 mt-2">
                   <div className="bg-blue-900/20 rounded-lg p-3 border border-blue-700/30">

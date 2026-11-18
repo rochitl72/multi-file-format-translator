@@ -23,6 +23,10 @@ ProgressCallback = Callable[[str, int, int], None]
 
 _cb: ContextVar[Optional[ProgressCallback]] = ContextVar("bhashini_progress_cb", default=None)
 
+NoticeCallback = Callable[[str], None]
+
+_notice_cb: ContextVar[Optional[NoticeCallback]] = ContextVar("bhashini_notice_cb", default=None)
+
 STAGE_RANGES: dict[str, tuple[float, float]] = {
     "extract": (0.0, 15.0),
     "translate": (15.0, 85.0),
@@ -37,13 +41,22 @@ def report(stage: str, done: int, total: int) -> None:
         cb(stage, done, total)
 
 
+def notice(text: str) -> None:
+    """A short human-readable remark about this run (e.g. "source language corrected")."""
+    cb = _notice_cb.get()
+    if cb is not None:
+        cb(text)
+
+
 @contextmanager
-def listen(callback: ProgressCallback) -> Iterator[None]:
+def listen(callback: ProgressCallback, on_notice: Optional[NoticeCallback] = None) -> Iterator[None]:
     token = _cb.set(callback)
+    ntoken = _notice_cb.set(on_notice)
     try:
         yield
     finally:
         _cb.reset(token)
+        _notice_cb.reset(ntoken)
 
 
 def percent(stage: str, done: int, total: int) -> float:

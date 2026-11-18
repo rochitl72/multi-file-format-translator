@@ -215,3 +215,26 @@ def has_script_chars(text: str, script: str, min_count: int = 1) -> bool:
                     return True
                 break
     return False
+
+
+def languages_for_script(script: str) -> list[tuple[str, str]]:
+    """All scheduled languages (iso, name) written in ``script`` (FLORES suffix)."""
+    if script == "Latn":
+        return [(ENGLISH[0], ENGLISH[1])]
+    return [(iso, name) for iso, name, flores in SCHEDULED_LANGUAGES if flores.endswith("_" + script)]
+
+
+def script_shares(text: str) -> dict[str, float]:
+    """Share of the letters in ``text`` that belong to each known script (0..1)."""
+    counts: dict[str, int] = {}
+    total = 0
+    for ch in text:
+        if not ch.isalpha():
+            continue
+        total += 1
+        code = ord(ch)
+        for script, ranges in SCRIPT_UNICODE_RANGES.items():
+            if any(lo <= code <= hi for lo, hi in ranges):
+                counts[script] = counts.get(script, 0) + 1
+                break
+    return {k: v / total for k, v in counts.items()} if total else {}

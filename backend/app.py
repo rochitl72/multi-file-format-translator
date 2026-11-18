@@ -132,6 +132,7 @@ class JobStatusResponse(BaseModel):
     queue_position: Optional[int] = None
     progress_pct: float = 0.0
     stage: Optional[str] = None
+    notice: Optional[str] = None
     out_path: Optional[str] = None
     download_url: Optional[str] = None
     error: Optional[str] = None
@@ -319,6 +320,7 @@ def _job_row_to_status(row: Any) -> JobStatusResponse:
         queue_position=queue_position,
         progress_pct=pct,
         stage=row["stage"],
+        notice=row["notice"],
         # Never expose server paths to the browser.
         out_path=Path(out_path).name if out_path else None,
         download_url=download_url,
@@ -489,7 +491,7 @@ def _run_translation_job(job_id: str) -> None:
         _update_job(job_id, status="failed", error="Job has no owner (created before accounts existed).")
         return
 
-    _update_job(job_id, status="running", error=None, progress_pct=0.0, stage="extract")
+    _update_job(job_id, status="running", error=None, progress_pct=0.0, stage="extract", notice=None)
     t0 = time.perf_counter()
 
     # Per-job log file inside the owner's own ``3) log/`` folder: every log
@@ -534,7 +536,14 @@ def _run_translation_job(job_id: str) -> None:
             "job=%s start input=%s src=%s tgt=%s ocr=%s ocr_all=%s force_ocr=%s",
             job_id, row["orig_filename"], src, tgt, ocr, ocr_all, force_ocr,
         )
-        with _progress.listen(_ProgressWriter(job_id)):
+        def _save_notice(text: str) -> None:
+            job_log.warning("job=%s notice: %s", job_id, text)
+            try:
+                _update_job(job_id, notice=text)
+            except Exception:
+                log.exception("notice write failed for job %s", job_id)
+
+        with _progress.listen(_ProgressWriter(job_id), _save_notice):
             written = translate_file(
                 input_path=str(input_path),
                 out_dir=str(out_dir),

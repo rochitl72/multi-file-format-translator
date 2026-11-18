@@ -93,6 +93,7 @@ export type JobSummary = {
   progress_pct?: number;
   download_url?: string | null;
   error?: string | null;
+  notice?: string | null;
 };
 
 /** The signed-in user's own jobs, newest first. */
@@ -128,6 +129,8 @@ export type TranslateProgress =
       /** Real server-side progress, 0–100 (see backend progress.py). */
       progress_pct?: number;
       stage?: string | null;
+      /** e.g. "source language corrected to Tamil" */
+      notice?: string | null;
     };
 
 function trimTrailingSlashes(s: string) {
@@ -211,6 +214,7 @@ export async function translateFile(
       queue_position: s.queue_position,
       progress_pct: s.progress_pct,
       stage: s.stage,
+      notice: s.notice,
     });
     if (s.status === "failed") {
       throw new Error(s.error || "Job failed");

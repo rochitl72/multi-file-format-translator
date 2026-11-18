@@ -100,6 +100,7 @@ jobs = Table(
     Column("pdf_opts_json", Text),
     Column("progress_pct", Float, nullable=False, default=0.0),
     Column("stage", String(32)),
+    Column("notice", Text),  # human-readable remark, e.g. source language corrected
     Index("idx_jobs_user_created", "user_id", "created_at"),
     Index("idx_jobs_dedupe", "user_id", "input_hash", "src_lang", "tgt_lang", "status"),
 )
@@ -180,17 +181,23 @@ def init_db() -> None:
 
 
 def _upgrade_users_table(engine: Engine) -> None:
-    """Databases created before usernames existed get the two new columns."""
+    """Databases created before a column existed get it added (idempotent)."""
     from sqlalchemy import inspect, text
 
-    have = {c["name"] for c in inspect(engine).get_columns("users")}
-    added = [(n, d) for n, d in (("username", "VARCHAR(32)"), ("folder", "VARCHAR(80)")) if n not in have]
-    if not added:
-        return
+    wanted = {
+        "users": (("username", "VARCHAR(32)", True), ("folder", "VARCHAR(80)", True)),
+        "jobs": (("notice", "TEXT", False),),
+    }
+    insp = inspect(engine)
     with engine.begin() as con:
-        for name, ddl in added:
-            con.execute(text(f"ALTER TABLE users ADD COLUMN {name} {ddl}"))
-            con.execute(text(f"CREATE UNIQUE INDEX IF NOT EXISTS ix_users_{name} ON users ({name})"))
+        for table, cols in wanted.items():
+            have = {c["name"] for c in insp.get_columns(table)}
+            for name, ddl, unique in cols:
+                if name in have:
+                    continue
+                con.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+                if unique:
+                    con.execute(text(f"CREATE UNIQUE INDEX IF NOT EXISTS ix_{table}_{name} ON {table} ({name})"))
 
 
 @contextmanager

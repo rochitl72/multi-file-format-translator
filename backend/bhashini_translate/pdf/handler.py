@@ -64,6 +64,16 @@ class PdfHandler(BaseHandler):
 
         prof = profile_pdf(path, src_lang)
         log.info("PDF profile: %s", prof.summary())
+        if prof.use_ocr and prof.corrupt_ratio and ocr and not self._ocr_pack_installed(src_lang, ocr_lang):
+            # Damaged text layer but no OCR language pack to fall back on: keep the
+            # digital text rather than failing the job, and say so.
+            from bhashini_translate import progress
+
+            progress.notice(
+                f"About {prof.corrupt_ratio:.0%} of the words in this PDF's text layer are damaged "
+                "(broken font), so some words may be mistranslated."
+            )
+            prof = type(prof)("digital", "damaged text layer, no OCR pack installed", prof.pages, prof.corrupt_ratio)
         if prof.use_ocr and ocr:
             log.info("PDF: OCR overlay chosen automatically (%s).", prof.reason)
             segs, ctx = ocr_overlay.extract(
@@ -74,6 +84,19 @@ class PdfHandler(BaseHandler):
         if isinstance(ctx, dict):
             ctx["profile"] = prof.summary()
         return segs, ctx
+
+    @staticmethod
+    def _ocr_pack_installed(src_lang: str | None, ocr_lang: str | None) -> bool:
+        from bhashini_translate.languages import _tesseract_installed_langs, tesseract_lang_from_iso
+
+        installed = _tesseract_installed_langs()
+        if not installed:
+            return True  # cannot tell; let OCR try
+        try:
+            want = (ocr_lang or tesseract_lang_from_iso(src_lang or "en")).split("+")
+        except Exception:
+            return False
+        return all(code in installed for code in want)
 
     def rebuild(self, translated, context):
         mode = context.get("mode")
