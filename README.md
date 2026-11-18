@@ -469,3 +469,25 @@ re-wraps naturally inside the original paragraph box. Headings, list items, tabl
 lines with different font sizes or left edges are never merged. To fall back to the old
 one-segment-per-line behaviour, start the backend with `BHASHINI_PDF_PARAGRAPHS=0`; compare
 the two by translating the same file once with each setting.
+
+### Running PostgreSQL without root (shared server)
+
+If no database server is available, a private PostgreSQL 16 can run as your own user,
+listening only on a unix socket inside `~/pgdata` (mode 0700):
+
+```bash
+pip install pixeltable-pgserver          # bundles PostgreSQL, no root needed
+python scripts/local_postgres.py start   # creates the 'translator' DB, prints DATABASE_URL
+python scripts/local_postgres.py backup  # pg_dump into ~/pg_backups/
+python scripts/local_postgres.py stop
+```
+
+Copy existing SQLite data across (safe to re-run; people sign in once more):
+
+```bash
+export DATABASE_URL='<the URL printed by start>'
+PYTHONPATH=.:backend python scripts/sqlite_to_postgres.py
+```
+
+Run the tests against PostgreSQL: `TEST_DATABASE_URL=<url of an empty test database> PYTHONPATH=.:backend pytest tests`.
+This is fine for development and small teams; use a managed database for real production.

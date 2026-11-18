@@ -9,5 +9,9 @@ sys.path[:0] = [str(ROOT), str(ROOT / "backend")]
 # Must be set before backend modules are imported (STORAGE_ROOT is read at import).
 _TMP = tempfile.mkdtemp(prefix="translator-tests-")
 os.environ["BHASHINI_STORAGE_ROOT"] = _TMP
-os.environ.pop("DATABASE_URL", None)
+# Run the suite against another engine with TEST_DATABASE_URL (e.g. a real PostgreSQL).
+if os.environ.get("TEST_DATABASE_URL"):
+    os.environ["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]
+else:
+    os.environ.pop("DATABASE_URL", None)
 os.environ["BHASHINI_ALLOW_REGISTRATION"] = "1"
