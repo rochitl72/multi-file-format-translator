@@ -357,7 +357,7 @@ multi-file-format-translator/
 │   ├── local_postgres.py     # private PostgreSQL helper
 │   ├── sqlite_to_postgres.py
 │   ├── postgres/             # database data   (created at run time, not in git)
-│   ├── storage/users/<id>/   # 1) input · 2) output · 3) log (not in git)
+│   ├── storage/users/<username>-<id8>/   # 1) input · 2) output · 3) log (not in git)
 │   └── backups/              # pg_dump files   (not in git)
 └── docs/                     # repo-only: never copied to the server
     ├── TRANSLATION_FLOW.md · BACKEND_TRANSLATION_ARCHITECTURE.html · MODEL_EVALUATION.md
@@ -422,9 +422,9 @@ SQLite data is **not** migrated automatically when you switch to Postgres.
 **Per-user folders** (`BHASHINI_STORAGE_ROOT`, default `db/storage/`):
 
 ```
-db/storage/users/<user-uuid>/1) input/    original uploads
-db/storage/users/<user-uuid>/2) output/   translated files, one sub-folder per job
-db/storage/users/<user-uuid>/3) log/      <job>.log per job + execution_log.jsonl
+db/storage/users/<username>-<id8>/1) input/    original uploads
+db/storage/users/<username>-<id8>/2) output/   translated files, one sub-folder per job
+db/storage/users/<username>-<id8>/3) log/      <job>.log per job + execution_log.jsonl
 ```
 
 **Accounts.** The first account registered becomes admin. Settings (environment):

@@ -18,6 +18,8 @@ export default function LoginPage() {
   const [registrationOpen, setRegistrationOpen] = useState(false);
   const [minLen, setMinLen] = useState(10);
   const [email, setEmail] = useState('');
+  const [username, setUsername] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -39,7 +41,7 @@ export default function LoginPage() {
     setError(null);
     setBusy(true);
     try {
-      const u = mode === 'login' ? await signIn(email, password) : await register(email, password, name);
+      const u = mode === 'login' ? await signIn(identifier, password) : await register(username, email, password, name);
       setUser(u);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong');
@@ -70,17 +72,36 @@ export default function LoginPage() {
             <CardContent className="p-6">
               <form onSubmit={onSubmit} className="space-y-4">
                 {mode === 'register' && (
+                  <>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="username" className="text-xs text-blue-200">Username</Label>
+                      <input id="username" required minLength={3} maxLength={32}
+                        pattern="[A-Za-z0-9][A-Za-z0-9._\-]{1,30}[A-Za-z0-9_\-]"
+                        className={inputClass} value={username} autoComplete="username"
+                        onChange={(e) => setUsername(e.target.value)} />
+                      <p className="text-[11px] text-blue-200/70">
+                        3&ndash;32 letters, digits, dot, underscore or hyphen. Your files are kept in a folder with this name.
+                      </p>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="name" className="text-xs text-blue-200">Full name (optional)</Label>
+                      <input id="name" className={inputClass} value={name} autoComplete="name"
+                        onChange={(e) => setName(e.target.value)} />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="email" className="text-xs text-blue-200">E-mail</Label>
+                      <input id="email" type="email" required className={inputClass} value={email}
+                        autoComplete="email" onChange={(e) => setEmail(e.target.value)} />
+                    </div>
+                  </>
+                )}
+                {mode === 'login' && (
                   <div className="space-y-1.5">
-                    <Label htmlFor="name" className="text-xs text-blue-200">Name</Label>
-                    <input id="name" className={inputClass} value={name} autoComplete="name"
-                      onChange={(e) => setName(e.target.value)} />
+                    <Label htmlFor="identifier" className="text-xs text-blue-200">Username or e-mail</Label>
+                    <input id="identifier" required className={inputClass} value={identifier}
+                      autoComplete="username" onChange={(e) => setIdentifier(e.target.value)} />
                   </div>
                 )}
-                <div className="space-y-1.5">
-                  <Label htmlFor="email" className="text-xs text-blue-200">E-mail</Label>
-                  <input id="email" type="email" required className={inputClass} value={email}
-                    autoComplete="username" onChange={(e) => setEmail(e.target.value)} />
-                </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="password" className="text-xs text-blue-200">Password</Label>
                   <input id="password" type="password" required minLength={mode === 'register' ? minLen : undefined}

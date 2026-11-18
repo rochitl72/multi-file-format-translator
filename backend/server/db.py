@@ -10,7 +10,7 @@ machine with no database server (dev, or before Postgres exists).
 On-disk layout (everything stateful lives under ``db/``)::
 
     db/postgres/   PostgreSQL data   (db/local_postgres.py)
-    db/storage/    users/<id>/{1) input, 2) output, 3) log}
+    db/storage/    users/<username>-<id8>/{1) input, 2) output, 3) log}
     db/backups/    pg_dump files
 
 Tables
@@ -55,8 +55,10 @@ metadata = MetaData()
 users = Table(
     "users",
     metadata,
-    Column("id", String(36), primary_key=True),  # uuid4; also the folder name on disk
+    Column("id", String(36), primary_key=True),  # uuid4, immutable
     Column("email", String(320), nullable=False, unique=True),  # stored lower-case
+    Column("username", String(32), unique=True),  # lower-case; chosen at registration
+    Column("folder", String(80), unique=True),  # "<username>-<first 8 of id>", fixed for life
     Column("display_name", String(200), nullable=False, default=""),
     Column("password_hash", Text, nullable=False),
     Column("role", String(16), nullable=False, default="user"),  # 'user' | 'admin'
@@ -171,8 +173,24 @@ def reset_engine() -> None:
 
 
 def init_db() -> None:
-    """Create any missing tables. Safe to call on every start."""
-    metadata.create_all(get_engine())
+    """Create any missing tables/columns. Safe to call on every start."""
+    engine = get_engine()
+    metadata.create_all(engine)
+    _upgrade_users_table(engine)
+
+
+def _upgrade_users_table(engine: Engine) -> None:
+    """Databases created before usernames existed get the two new columns."""
+    from sqlalchemy import inspect, text
+
+    have = {c["name"] for c in inspect(engine).get_columns("users")}
+    added = [(n, d) for n, d in (("username", "VARCHAR(32)"), ("folder", "VARCHAR(80)")) if n not in have]
+    if not added:
+        return
+    with engine.begin() as con:
+        for name, ddl in added:
+            con.execute(text(f"ALTER TABLE users ADD COLUMN {name} {ddl}"))
+            con.execute(text(f"CREATE UNIQUE INDEX IF NOT EXISTS ix_users_{name} ON users ({name})"))
 
 
 @contextmanager

@@ -111,6 +111,7 @@ def _init_dirs() -> None:
 def _init_db() -> None:
     _init_dirs()
     db.init_db()
+    storage.migrate_user_folders()
 
 
 class CreateJobResponse(BaseModel):

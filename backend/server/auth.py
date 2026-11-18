@@ -26,7 +26,7 @@ from typing import Any, Optional
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 from sqlalchemy import delete, func, insert, select, update
 
 from . import audit, db, storage
@@ -107,8 +107,17 @@ def reset_throttle() -> None:
 # --------------------------------------------------------------------------
 # Users / sessions
 # --------------------------------------------------------------------------
-def create_user(email: str, password: str, display_name: str = "", role: Optional[str] = None) -> dict[str, Any]:
+def create_user(
+    email: str,
+    password: str,
+    display_name: str = "",
+    role: Optional[str] = None,
+    username: Optional[str] = None,
+) -> dict[str, Any]:
     email = email.strip().lower()
+    username = username.strip().lower() if username else None
+    if username is not None and not storage.valid_username(username):
+        raise ValueError("Username must be 3-32 characters: letters, digits, dot, underscore or hyphen.")
     if not _EMAIL_RE.match(email) or len(email) > 320:
         raise ValueError("Enter a valid e-mail address.")
     if len(password) < MIN_PASSWORD_LEN:
@@ -117,6 +126,12 @@ def create_user(email: str, password: str, display_name: str = "", role: Optiona
     with db.begin() as con:
         if con.execute(select(db.users.c.id).where(db.users.c.email == email)).first():
             raise ValueError("An account with this e-mail already exists.")
+        if username is None:  # CLI / legacy callers: derive one from the e-mail
+            taken = {r[0] for r in con.execute(select(db.users.c.username)) if r[0]}
+            username = storage.suggest_username(email, taken)
+        elif con.execute(select(db.users.c.id).where(db.users.c.username == username)).first():
+            raise ValueError("That username is already taken.")
+        folder = storage.folder_name(username, uid)
         if role is None:
             n = con.execute(select(func.count()).select_from(db.users)).scalar_one()
             role = "admin" if n == 0 else "user"
@@ -124,6 +139,8 @@ def create_user(email: str, password: str, display_name: str = "", role: Optiona
             insert(db.users).values(
                 id=uid,
                 email=email,
+                username=username,
+                folder=folder,
                 display_name=display_name.strip()[:200],
                 password_hash=hash_password(password),
                 role=role,
@@ -132,8 +149,8 @@ def create_user(email: str, password: str, display_name: str = "", role: Optiona
             )
         )
     storage.user_dirs(uid)  # provision 1) input / 2) output / 3) log immediately
-    audit.record("user.created", user_id=uid, email=email, role=role)
-    return {"id": uid, "email": email, "display_name": display_name.strip(), "role": role}
+    audit.record("user.created", user_id=uid, email=email, username=username, role=role)
+    return {"id": uid, "email": email, "username": username, "display_name": display_name.strip(), "role": role}
 
 
 def _new_session(user_id: str, request: Request) -> str:
@@ -188,6 +205,7 @@ def user_from_request(request: Request) -> Optional[dict[str, Any]]:
     return {
         "id": row["id"],
         "email": row["email"],
+        "username": row["username"],
         "display_name": row["display_name"],
         "role": row["role"],
     }
@@ -213,13 +231,15 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
 class RegisterBody(BaseModel):
+    username: str = Field(..., min_length=3, max_length=32)
     email: str = Field(..., max_length=320)
     password: str = Field(..., max_length=256)
     display_name: str = Field("", max_length=200)
 
 
 class LoginBody(BaseModel):
-    email: str = Field(..., max_length=320)
+    # Username or e-mail. "email" is still accepted as the key for older clients.
+    identifier: str = Field(..., max_length=320, validation_alias=AliasChoices("identifier", "email"))
     password: str = Field(..., max_length=256)
 
 
@@ -233,7 +253,7 @@ def register(body: RegisterBody, request: Request, response: Response):
     if not registration_open():
         raise HTTPException(status_code=403, detail="Registration is closed. Ask an administrator for an account.")
     try:
-        user = create_user(body.email, body.password, body.display_name)
+        user = create_user(body.email, body.password, body.display_name, username=body.username)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     _set_cookie(response, _new_session(user["id"], request))
@@ -243,14 +263,16 @@ def register(body: RegisterBody, request: Request, response: Response):
 
 @router.post("/login")
 def login(body: LoginBody, request: Request, response: Response):
-    email = body.email.strip().lower()
+    email = body.identifier.strip().lower()  # may be a username
     ip = client_ip(request)
     key = (email, ip)
     if _locked(key):
         audit.record("auth.locked", ip=ip, email=email)
         raise HTTPException(status_code=429, detail="Too many failed attempts. Try again in 15 minutes.")
     with db.begin() as con:
-        row = con.execute(select(db.users).where(db.users.c.email == email)).mappings().first()
+        row = con.execute(
+            select(db.users).where((db.users.c.email == email) | (db.users.c.username == email))
+        ).mappings().first()
     stored = row["password_hash"] if row is not None else _DUMMY_HASH
     ok = False
     try:
@@ -261,7 +283,7 @@ def login(body: LoginBody, request: Request, response: Response):
     if not ok:
         _note_fail(key)
         audit.record("auth.failed", ip=ip, email=email)
-        raise HTTPException(status_code=401, detail="Incorrect e-mail or password.")
+        raise HTTPException(status_code=401, detail="Incorrect username/e-mail or password.")
     _clear_fails(key)
     if _hasher.check_needs_rehash(row["password_hash"]):
         with db.begin() as con:
@@ -271,7 +293,13 @@ def login(body: LoginBody, request: Request, response: Response):
     storage.user_dirs(row["id"])
     _set_cookie(response, _new_session(row["id"], request))
     audit.record("auth.login", user_id=row["id"], ip=ip, via="password")
-    return {"id": row["id"], "email": row["email"], "display_name": row["display_name"], "role": row["role"]}
+    return {
+        "id": row["id"],
+        "email": row["email"],
+        "username": row["username"],
+        "display_name": row["display_name"],
+        "role": row["role"],
+    }
 
 
 @router.post("/logout")

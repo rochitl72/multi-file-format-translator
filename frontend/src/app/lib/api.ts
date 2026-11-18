@@ -30,6 +30,7 @@ export class UnauthorizedError extends Error {
 export type AuthUser = {
   id: string;
   email: string;
+  username: string;
   display_name: string;
   role: 'user' | 'admin';
 };
@@ -61,21 +62,21 @@ export async function fetchAuthConfig(): Promise<{ registration_open: boolean; m
   return r.json();
 }
 
-export async function signIn(email: string, password: string): Promise<AuthUser> {
+export async function signIn(identifier: string, password: string): Promise<AuthUser> {
   const r = await authFetch('/api/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ identifier, password }),
   });
   if (!r.ok) throw new Error(await readError(r));
   return r.json();
 }
 
-export async function register(email: string, password: string, displayName: string): Promise<AuthUser> {
+export async function register(username: string, email: string, password: string, displayName: string): Promise<AuthUser> {
   const r = await authFetch('/api/auth/register', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password, display_name: displayName }),
+    body: JSON.stringify({ username, email, password, display_name: displayName }),
   });
   if (!r.ok) throw new Error(await readError(r));
   return r.json();

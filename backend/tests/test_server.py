@@ -52,7 +52,8 @@ def client(monkeypatch):
 
 
 def _register(c, email="a@example.com", pw="correct horse battery"):
-    r = c.post("/api/auth/register", json={"email": email, "password": pw, "display_name": "A"})
+    uname = "user_" + email.split("@")[0].lower()
+    r = c.post("/api/auth/register", json={"username": uname, "email": email, "password": pw, "display_name": "A"})
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -94,10 +95,10 @@ def test_register_login_logout_and_cookie_flags(client):
 
 
 def test_password_rules_and_duplicates(client):
-    r = client.post("/api/auth/register", json={"email": "b@example.com", "password": "short"})
+    r = client.post("/api/auth/register", json={"username": "user_b", "email": "b@example.com", "password": "short"})
     assert r.status_code == 400
     _register(client)
-    r = client.post("/api/auth/register", json={"email": "A@example.com", "password": "another long password"})
+    r = client.post("/api/auth/register", json={"username": "someone_else", "email": "A@example.com", "password": "another long password"})
     assert r.status_code == 400
 
 
@@ -182,7 +183,7 @@ def test_progress_percent_is_monotonic_across_stages():
 
 def test_closed_registration(client, monkeypatch):
     monkeypatch.setenv("BHASHINI_ALLOW_REGISTRATION", "0")
-    r = client.post("/api/auth/register", json={"email": "z@example.com", "password": "long enough password"})
+    r = client.post("/api/auth/register", json={"username": "zed", "email": "z@example.com", "password": "long enough password"})
     assert r.status_code == 403
 
 
@@ -236,3 +237,45 @@ def test_translator_reports_real_progress():
         out = t._translate_many(["a", "b", "c"], "en", "ta")
     assert out == ["x", "x", "x"]
     assert seen == [("translate", 0, 3), ("translate", 1, 3), ("translate", 2, 3), ("translate", 3, 3)]
+
+
+def test_folder_is_username_plus_short_id_and_login_by_username(client):
+    u = _register(client)
+    assert u["username"] == "user_a"
+    root = storage.user_root(u["id"])
+    assert root.name == f"user_a-{u['id'][:8]}"
+    client.post("/api/auth/logout")
+    ok = client.post("/api/auth/login", json={"identifier": "User_A", "password": "correct horse battery"})
+    assert ok.status_code == 200 and ok.json()["username"] == "user_a"
+
+
+def test_username_rules(client):
+    _register(client)
+    bad = ["ab", "has space", "../etc", "x" * 33, ".dot", "UPPER_ok_but_taken"]
+    for name in bad[:5]:
+        r = client.post("/api/auth/register", json={"username": name, "email": "q@example.com", "password": "long enough password"})
+        assert r.status_code in (400, 422), name
+    r = client.post("/api/auth/register", json={"username": "USER_A", "email": "q@example.com", "password": "long enough password"})
+    assert r.status_code == 400 and "taken" in r.text
+
+
+def test_migration_renames_legacy_folder_and_job_paths(client):
+    u = _register(client)
+    job_id = client.post("/api/jobs", files={"file": ("n.txt", b"hi")}, data={"to": "ta"}).json()["job_id"]
+    _wait(client, job_id)
+    uid = u["id"]
+    new_root = storage.user_root(uid)
+    legacy = storage.USERS_DIR / uid
+    new_root.rename(legacy)  # simulate the old layout
+    with db.begin() as con:
+        con.execute(db.users.update().values(username=None, folder=None))
+        for j in con.execute(db.jobs.select()).mappings().all():
+            con.execute(db.jobs.update().where(db.jobs.c.id == j["id"]).values(
+                input_path=j["input_path"].replace(new_root.name, uid),
+                output_path=(j["output_path"] or "").replace(new_root.name, uid) or None))
+    storage._folder_cache.clear()
+    assert storage.migrate_user_folders() == 1
+    assert storage.migrate_user_folders() == 0  # idempotent
+    root = storage.user_root(uid)
+    assert root.name.endswith(uid[:8]) and root.is_dir() and not legacy.exists()
+    assert client.get(f"/api/jobs/{job_id}/download").text == "TRANSLATED:hi"

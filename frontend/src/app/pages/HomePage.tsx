@@ -171,7 +171,7 @@ export default function HomePage() {
             Multi-File Format Translator
           </motion.h1>
           <div className="ml-auto flex items-center gap-3 text-sm text-blue-200">
-            <span className="hidden sm:inline break-all">{user?.display_name || user?.email}</span>
+            <span className="hidden sm:inline break-all">{user?.display_name || user?.username || user?.email}</span>
             <Button
               type="button"
               variant="secondary"
