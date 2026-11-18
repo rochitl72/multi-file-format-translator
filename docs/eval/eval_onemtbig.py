@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 # Repo root on path for backend package
-_REPO_ROOT = Path(__file__).resolve().parents[1]
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 _SCRIPTS = Path(__file__).resolve().parent
 for p in (_SCRIPTS, _REPO_ROOT / "backend"):
     if str(p) not in sys.path:

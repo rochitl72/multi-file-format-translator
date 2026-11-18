@@ -1,7 +1,7 @@
 """Copy users, jobs and the audit log from the SQLite file into PostgreSQL.
 
     export DATABASE_URL='postgresql+psycopg://...'      # the NEW database
-    PYTHONPATH=.:backend python scripts/sqlite_to_postgres.py [path/to/app.sqlite3]
+    PYTHONPATH=.:backend python db/sqlite_to_postgres.py [path/to/app.sqlite3]
 
 Safe to re-run: rows that already exist (same id) are skipped. Login sessions
 are not copied, so everyone signs in once more. Files on disk are untouched.
@@ -20,7 +20,7 @@ from backend.server import db
 def main() -> None:
     if not os.environ.get("DATABASE_URL"):
         sys.exit("Set DATABASE_URL to the PostgreSQL URL first.")
-    src_path = Path(sys.argv[1]) if len(sys.argv) > 1 else db.STORAGE_ROOT / "app.sqlite3"
+    src_path = Path(sys.argv[1]) if len(sys.argv) > 1 else db.sqlite_path()
     if not src_path.exists():
         sys.exit(f"SQLite file not found: {src_path}")
     src = create_engine(f"sqlite:///{src_path}")

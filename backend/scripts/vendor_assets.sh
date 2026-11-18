@@ -9,13 +9,13 @@
 # network.
 #
 # Usage:
-#   bash scripts/vendor_assets.sh
+#   bash backend/scripts/vendor_assets.sh
 #
 # To add a new script's font or a new OCR language pack later, add one line
 # to the FONTS or TESSDATA arrays below and re-run.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 FONTS_DIR="$ROOT/backend/bhashini_translate/assets/fonts"
 TESSDATA_DIR="$ROOT/backend/bhashini_translate/assets/tessdata"
 mkdir -p "$FONTS_DIR" "$TESSDATA_DIR"

@@ -4,8 +4,14 @@ Set ``DATABASE_URL`` to switch engines with no code change, e.g.::
 
     DATABASE_URL=postgresql+psycopg://translator:SECRET@db-host:5432/translator
 
-When unset, a SQLite file under ``var/backend/app.sqlite3`` is used so the
-app runs on a machine with no database server (dev, or before Postgres exists).
+When unset, a SQLite file ``db/app.sqlite3`` is used so the app runs on a
+machine with no database server (dev, or before Postgres exists).
+
+On-disk layout (everything stateful lives under ``db/``)::
+
+    db/postgres/   PostgreSQL data   (db/local_postgres.py)
+    db/storage/    users/<id>/{1) input, 2) output, 3) log}
+    db/backups/    pg_dump files
 
 Tables
 ------
@@ -42,7 +48,7 @@ from sqlalchemy import (
 from sqlalchemy.engine import Connection, Engine
 
 ROOT = Path(__file__).resolve().parents[2]
-STORAGE_ROOT = Path(os.environ.get("BHASHINI_STORAGE_ROOT", ROOT / "var" / "backend"))
+STORAGE_ROOT = Path(os.environ.get("BHASHINI_STORAGE_ROOT", ROOT / "db" / "storage"))
 
 metadata = MetaData()
 
@@ -121,8 +127,15 @@ def database_url() -> str:
         elif url.startswith("postgresql://"):
             url = "postgresql+psycopg://" + url[len("postgresql://"):]
         return url
-    STORAGE_ROOT.mkdir(parents=True, exist_ok=True)
-    return f"sqlite:///{STORAGE_ROOT / 'app.sqlite3'}"
+    path = sqlite_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return f"sqlite:///{path}"
+
+
+def sqlite_path() -> Path:
+    """SQLite fallback file: ``db/app.sqlite3`` (next to ``db/storage``)."""
+    override = os.environ.get("BHASHINI_SQLITE_PATH", "").strip()
+    return Path(override) if override else STORAGE_ROOT.parent / "app.sqlite3"
 
 
 def is_sqlite() -> bool:

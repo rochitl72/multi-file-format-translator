@@ -7,7 +7,7 @@ from PIL import Image
 
 from bhashini_translate.pdf.profile import profile_pdf
 
-SAMPLE = Path(__file__).resolve().parents[1] / "21787_Id-Ul-Zuha.pdf"
+SAMPLE = Path(__file__).resolve().parents[2] / "docs" / "samples" / "21787_Id-Ul-Zuha.pdf"
 
 
 def _pdf(tmp_path, build):

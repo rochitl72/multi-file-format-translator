@@ -2,13 +2,13 @@
 
 Uses the ``pixeltable-pgserver`` pip package, which bundles PostgreSQL 16. The
 server listens only on a unix socket inside ``$PGDATA_DIR`` (default
-``~/pgdata``, mode 0700), so other accounts on a shared machine cannot reach it.
+``db/postgres``, mode 0700), so other accounts on a shared machine cannot reach it.
 
-    python scripts/local_postgres.py start     # create/start, print DATABASE_URL
-    python scripts/local_postgres.py url       # print DATABASE_URL again
-    python scripts/local_postgres.py status
-    python scripts/local_postgres.py backup    # pg_dump to ~/pg_backups/
-    python scripts/local_postgres.py stop
+    python db/local_postgres.py start     # create/start, print DATABASE_URL
+    python db/local_postgres.py url       # print DATABASE_URL again
+    python db/local_postgres.py status
+    python db/local_postgres.py backup    # pg_dump to db/backups/
+    python db/local_postgres.py stop
 
 Not a replacement for a managed database in real production: it runs only
 while the machine and your account are up, and backups are your job.
@@ -22,7 +22,8 @@ import time
 from pathlib import Path
 
 DB_NAME = "translator"
-PGDATA = Path(os.environ.get("PGDATA_DIR", Path.home() / "pgdata")).expanduser()
+DB_DIR = Path(__file__).resolve().parent
+PGDATA = Path(os.environ.get("PGDATA_DIR", DB_DIR / "postgres")).expanduser()
 
 
 def _private_tmp() -> None:
@@ -91,7 +92,7 @@ def cmd_stop() -> None:
 
 def cmd_backup() -> None:
     srv = _server()
-    dest = Path.home() / "pg_backups"
+    dest = DB_DIR / "backups"
     dest.mkdir(exist_ok=True)
     out = dest / f"{DB_NAME}-{time.strftime('%Y%m%d-%H%M%S')}.sql"
     subprocess.run(

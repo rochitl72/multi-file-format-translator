@@ -598,7 +598,7 @@ def health():
         if weights_ok
         else (
             "CTranslate2 weights missing. Run: "
-            "cd bhashini_iiith-2/onemtbig && python download_models.py"
+            "cd docs/bhashini_iiith-2/onemtbig && python download_models.py"
         ),
         # Fonts / OCR / translator self-check from start-up (see
         # bhashini_translate/selfcheck.py). None if the server hasn't

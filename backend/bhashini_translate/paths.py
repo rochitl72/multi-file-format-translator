@@ -1,7 +1,8 @@
 """Paths anchored at the repository root.
 
-The ``bhashini_translate`` package lives under ``backend/``; model weights and
-``var/`` stay at the repository root (sibling of ``backend/``).
+The ``bhashini_translate`` package lives under ``backend/``; runtime data
+(Postgres, user files) lives under ``db/``; the repository root holds only
+``frontend/``, ``backend/``, ``db/`` and ``docs/`` (docs are repo-only).
 """
 
 from __future__ import annotations
@@ -21,6 +22,9 @@ VENDORED_FONTS_DIR = ASSETS_DIR / "fonts"
 VENDORED_TESSDATA_DIR = ASSETS_DIR / "tessdata"
 
 # IIITH onemtbig (CTranslate2 + SentencePiece), Triton version dir layout.
+# On a server the weights live outside the project (e.g. /home/virtal_envs/
+# bhashini_iiith-2/...) and are selected with BHASHINI_IIITH_ONEMT_DIR (see
+# backend/start_backend.sh). This default is only the in-repo dev location.
 IIITH_ONEMTBIG_VERSION_DIR = (
-    REPO_ROOT / "bhashini_iiith-2" / "onemtbig" / "models" / "model_onemtbig" / "1"
+    REPO_ROOT / "docs" / "bhashini_iiith-2" / "onemtbig" / "models" / "model_onemtbig" / "1"
 )

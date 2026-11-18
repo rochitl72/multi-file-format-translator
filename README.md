@@ -28,8 +28,8 @@ You can use it three ways:
 3. **Python CLI** — `python -m bhashini_translate <file_or_directory>`.
 
 > A deeper walkthrough of every step is in
-> [`TRANSLATION_FLOW.md`](TRANSLATION_FLOW.md) and the visual map in
-> [`BACKEND_TRANSLATION_ARCHITECTURE.html`](BACKEND_TRANSLATION_ARCHITECTURE.html).
+> [`TRANSLATION_FLOW.md`](docs/TRANSLATION_FLOW.md) and the visual map in
+> [`BACKEND_TRANSLATION_ARCHITECTURE.html`](docs/BACKEND_TRANSLATION_ARCHITECTURE.html).
 > A slide deck version is in
 > [`Bhashini_Code_Pipeline_Walkthrough.pptx`](Bhashini_Code_Pipeline_Walkthrough.pptx).
 
@@ -88,7 +88,7 @@ for short text, CSV, JSON, and the API.
 | **Tesseract OCR** | 5.x | **Optional.** Only required if you pass `--ocr` for scanned PDFs. Needs the language data packs you intend to OCR (e.g. `tesseract-ocr-hin`, `tesseract-ocr-tam`). |
 | **NVIDIA CUDA Toolkit + cuDNN** | CUDA 12.x | **Optional.** Only required if you set `BHASHINI_DEVICE=cuda`. |
 
-### Python packages (installed via `requirements.txt`)
+### Python packages (installed via `backend/requirements.txt`)
 
 ```
 ctranslate2 >= 4.0          # NMT decoder (CPU or CUDA)
@@ -108,7 +108,7 @@ python-multipart >= 0.0.9   # File-upload support for FastAPI
 Optional, only used to regenerate the walkthrough deck:
 
 ```
-python-pptx >= 1.0          # scripts/build_walkthrough_ppt.py
+python-pptx >= 1.0          # docs/build_walkthrough_ppt.py
 ```
 
 ### Node packages
@@ -175,13 +175,13 @@ cd ../..
 ```
 
 This fetches `iiith-onemtbig.zip` from the IIITH/Bhashaverse mirror and installs
-weights under `bhashini_iiith-2/onemtbig/models/model_onemtbig/1/`.
+weights under `docs/bhashini_iiith-2/onemtbig/models/model_onemtbig/1/` (on a server, keep them outside the project and point `BHASHINI_IIITH_ONEMT_DIR` at them).
 
 ```bash
 # 1.  Python environment + Python deps
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r backend/requirements.txt
 
 # 2.  JSX / TSX extractor (only needed if you translate React source)
 cd backend/tools && npm install && cd ../..
@@ -198,22 +198,22 @@ cd frontend && npm install && cd ..
 
 ## Running the app (API + web UI)
 
-One command from the repo root after the install steps above:
+Two scripts, one per tier, run from anywhere (each finds the repo root itself):
 
 ```bash
-npm run dev
-# equivalent to: bash scripts/dev.sh
+bash backend/start_backend.sh      # API on 127.0.0.1:8001 (starts local PostgreSQL if needed)
+bash frontend/start_frontend.sh    # web UI on 127.0.0.1:5173 (proxies /api to the backend)
 ```
 
-`scripts/dev.sh` exports the right `PYTHONPATH` (`repo/` + `repo/backend/`) so
-both `uvicorn` and Python imports resolve, then starts:
+`start_backend.sh` sets `PYTHONPATH`, the per-user storage folder (`db/storage`), the model
+folder (`BHASHINI_IIITH_ONEMT_DIR`) and `DATABASE_URL`, then runs `uvicorn`.
 
 - **Backend**  — http://127.0.0.1:8001
   FastAPI service: jobs API, JSON translate API, downloads, OpenAPI docs at
   `/docs`.
 - **Frontend** — http://127.0.0.1:5173
   Vite dev server. It proxies `/api` and `/health` to the backend, so the
-  browser only ever sees a single origin.
+  browser only needs port 5173.
 
 ### Manual two-terminal setup
 
@@ -223,7 +223,7 @@ If you prefer to run them separately (e.g. only the API on a server):
 # Terminal 1 — backend
 source .venv/bin/activate
 export PYTHONPATH="${PWD}/backend:${PWD}"
-uvicorn backend.app:app --host 127.0.0.1 --port 8001 --reload
+cd backend && uvicorn app:app --host 127.0.0.1 --port 8001 --reload
 
 # Terminal 2 — frontend
 cd frontend && npm install && npm run dev -- --host 127.0.0.1
@@ -326,66 +326,46 @@ Body fields:
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `BHASHINI_IIITH_ONEMT_DIR` | `bhashini_iiith-2/onemtbig/models/model_onemtbig/1` | Override the model location. |
+| `BHASHINI_IIITH_ONEMT_DIR` | `docs/bhashini_iiith-2/onemtbig/models/model_onemtbig/1` | Model location (servers: set it to a folder outside the project; `start_backend.sh` defaults it to `/home/virtal_envs/bhashini_iiith-2/…/1`). |
 | `BHASHINI_DEVICE` | `cpu` | Set to `cuda` to run inference on a GPU. |
 | `BHASHINI_BEAM_SIZE` | `5` | Decode beam width. `1` is roughly 3–5× faster on CPU at a small quality cost. |
 | `BHASHINI_CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated origins allowed by the FastAPI CORS middleware. |
-| `PYTHONPATH` | — | Must include `backend/`. `scripts/dev.sh` sets it for you. |
-| `BACKEND_PORT` | `8001` | Used by `scripts/dev.sh`. |
-| `FRONTEND_HOST` | `127.0.0.1` | Vite bind host (also used by `scripts/dev.sh`). |
+| `PYTHONPATH` | — | Must include `backend/`. `backend/start_backend.sh` sets it for you. |
+| `BACKEND_PORT` | `8001` | Used by `backend/start_backend.sh`. |
+| `FRONTEND_HOST` | `127.0.0.1` | Vite bind host (used by `frontend/start_frontend.sh`). |
 
 ---
 
 ## Project layout
 
+Only three folders are deployed to a server; everything else is repo-only.
+
 ```
-bhashini/
-├── README.md                            # this file
-├── TRANSLATION_FLOW.md                  # numbered per-file pipeline
-├── BACKEND_TRANSLATION_ARCHITECTURE.html # visual code map (light-theme)
-├── Bhashini_Code_Pipeline_Walkthrough.pptx
-├── requirements.txt                     # Python deps
-├── package.json                         # `npm run dev`  →  scripts/dev.sh
-├── scripts/
-│   ├── dev.sh                           # Sets PYTHONPATH; runs uvicorn + Vite
-│   └── build_walkthrough_ppt.py         # Regenerates the PPTX (uses python-pptx)
-├── frontend/                            # Vite + React UI (:5173 in dev)
-│   ├── src/
-│   │   ├── app/
-│   │   │   ├── App.tsx
-│   │   │   ├── lib/api.ts
-│   │   │   └── components/
-│   │   └── styles/
-│   ├── index.html
-│   └── vite.config.ts                   # /api and /health proxy to :8001
-├── backend/
-│   ├── app.py                           # FastAPI service · jobs API · downloads
-│   ├── tools/
-│   │   ├── extract_jsx.js               # Babel AST extractor (JSX/TSX/JS/TS)
-│   │   └── package.json
-│   └── bhashini_translate/              # CLI + pipeline + format drivers
-│       ├── __main__.py · cli.py
-│       ├── pipeline.py                  # extract → translate → rebuild → write
-│       ├── format_registry.py           # extension  →  driver class
-│       ├── translator.py                # PII guard, cache, batching
-│       ├── iiith_onemtbig.py            # Model interface, language IDs
-│       ├── languages.py · fonts.py · paths.py
-│       ├── file_formats/                # csv · tsv · json · html · md · txt · tex · jsx · …
-│       │   ├── base.py · csv.py · tsv.py · json_format.py
-│       │   ├── html.py · html_document.py · htm.py · xhtml.py
-│       │   ├── markdown.py · txt.py · line_text_common.py · tabular_common.py
-│       │   ├── tex.py · javascript.py · typescript.py
-│       │   ├── jsx.py · tsx.py · jsx_common.py
-│       │   └── pdf.py
-│       └── pdf/                         # MuPDF layout-preserving + OCR reflow
-│           ├── handler.py · inplace.py · reflow.py · font_mapping.py
-├── bhashini_iiith-2/                    # IIITH onemtbig weights (CT2 + SPM)
-│   └── onemtbig/models/model_onemtbig/1/
-│       ├── onemtbig_spm.model
-│       └── ct2_model/model.bin
-└── var/                                 # API runtime artefacts (gitignored)
-    └── backend/                         # uploads/, outputs/, jobs.sqlite3
+multi-file-format-translator/
+├── frontend/                 # Vite + React UI
+│   ├── start_frontend.sh
+│   └── src/ · index.html · vite.config.ts
+├── backend/                  # API + translation pipeline
+│   ├── start_backend.sh
+│   ├── app.py                # FastAPI: auth, jobs, progress, downloads
+│   ├── requirements.txt
+│   ├── server/               # db.py · auth.py · storage.py · audit.py · manage.py
+│   ├── bhashini_translate/   # pipeline, format drivers, PDF engine, fonts/OCR assets
+│   ├── tools/ · scripts/     # JSX extractor · vendor_assets.sh
+│   └── tests/
+├── db/                       # everything stateful
+│   ├── local_postgres.py     # private PostgreSQL helper
+│   ├── sqlite_to_postgres.py
+│   ├── postgres/             # database data   (created at run time, not in git)
+│   ├── storage/users/<id>/   # 1) input · 2) output · 3) log (not in git)
+│   └── backups/              # pg_dump files   (not in git)
+└── docs/                     # repo-only: never copied to the server
+    ├── TRANSLATION_FLOW.md · BACKEND_TRANSLATION_ARCHITECTURE.html · MODEL_EVALUATION.md
+    ├── Bhashini_Code_Pipeline_Walkthrough.pptx · build_walkthrough_ppt.py
+    ├── eval/ · samples/ · bhashini_iiith-2/   # evaluation, sample PDF, model bundle (weights not in git)
 ```
+
+The model weights live outside the project on a server (`/home/virtal_envs/bhashini_iiith-2`).
 
 ---
 
@@ -393,7 +373,7 @@ bhashini/
 
 | Symptom | Likely cause / fix |
 |---------|---------------------|
-| `ModuleNotFoundError: bhashini_translate` | `PYTHONPATH` does not include `backend/`. Use `npm run dev` or set it manually. |
+| `ModuleNotFoundError: bhashini_translate` | `PYTHONPATH` does not include `backend/`. Use `bash backend/start_backend.sh` or set `PYTHONPATH=.:backend` manually. |
 | First translation is very slow | Model load. Subsequent calls (and re-runs in the same process) use the in-memory cache. |
 | `node: command not found` when translating `.jsx`/`.tsx` | Install Node 18+ and run `npm install` inside `backend/tools/`. |
 | PDF glyphs rendered as boxes | Install Noto / Mukta Malar / Latha fonts (see *Fonts* above). |
@@ -407,7 +387,7 @@ bhashini/
 
 To generate a reproducible benchmark report for **onemtbig v1.0** (English ↔ 22
 Indic + Indic↔Indic subset, IN22 + FLORES, including COMET-22), see
-[`MODEL_EVALUATION.md`](MODEL_EVALUATION.md) and run `scripts/eval_onemtbig.py`.
+[`MODEL_EVALUATION.md`](docs/MODEL_EVALUATION.md) and run `docs/eval/eval_onemtbig.py`.
 
 ---
 
@@ -426,7 +406,7 @@ Every `/api/jobs*` and `/api/translate/json` call needs a signed-in user (HttpOn
 cookie session). A job is only visible to the account that created it.
 
 **Database.** `DATABASE_URL` selects the engine; with it unset the app uses
-`var/backend/app.sqlite3`, so nothing has to be installed to run it.
+`db/app.sqlite3`, so nothing has to be installed to run it.
 
 ```bash
 # when PostgreSQL exists (tables are created on first start):
@@ -437,12 +417,12 @@ Tables: `users`, `sessions`, `jobs`, `audit_log` (master application log: sign-i
 job created/succeeded/failed with timings). Admins can read it at `GET /api/admin/audit`.
 SQLite data is **not** migrated automatically when you switch to Postgres.
 
-**Per-user folders** (`BHASHINI_STORAGE_ROOT`, default `var/backend/`):
+**Per-user folders** (`BHASHINI_STORAGE_ROOT`, default `db/storage/`):
 
 ```
-users/<user-uuid>/1) input/    original uploads
-users/<user-uuid>/2) output/   translated files, one sub-folder per job
-users/<user-uuid>/3) log/      <job>.log per job + execution_log.jsonl
+db/storage/users/<user-uuid>/1) input/    original uploads
+db/storage/users/<user-uuid>/2) output/   translated files, one sub-folder per job
+db/storage/users/<user-uuid>/3) log/      <job>.log per job + execution_log.jsonl
 ```
 
 **Accounts.** The first account registered becomes admin. Settings (environment):
@@ -476,17 +456,17 @@ If no database server is available, a private PostgreSQL 16 can run as your own 
 listening only on a unix socket inside `~/pgdata` (mode 0700):
 
 ```bash
-pip install pixeltable-pgserver          # bundles PostgreSQL, no root needed
-python scripts/local_postgres.py start   # creates the 'translator' DB, prints DATABASE_URL
-python scripts/local_postgres.py backup  # pg_dump into ~/pg_backups/
-python scripts/local_postgres.py stop
+pip install pixeltable-pgserver          # bundles PostgreSQL, no root needed (data goes to db/postgres)
+python db/local_postgres.py start        # creates the 'translator' DB, prints DATABASE_URL
+python db/local_postgres.py backup       # pg_dump into db/backups/
+python db/local_postgres.py stop
 ```
 
 Copy existing SQLite data across (safe to re-run; people sign in once more):
 
 ```bash
 export DATABASE_URL='<the URL printed by start>'
-PYTHONPATH=.:backend python scripts/sqlite_to_postgres.py
+PYTHONPATH=.:backend python db/sqlite_to_postgres.py
 ```
 
 Run the tests against PostgreSQL: `TEST_DATABASE_URL=<url of an empty test database> PYTHONPATH=.:backend pytest tests`.
