@@ -1,0 +1,18 @@
+# /etc/systemd/system/translator.service   (adjust User, paths and MFT_HOME)
+[Unit]
+Description=Multi-File Format Translator
+After=network.target
+
+[Service]
+User=translator
+WorkingDirectory=/opt/multi-file-format-translator
+Environment=MFT_HOME=/opt/translator-runtime
+Environment=BHASHINI_COOKIE_SECURE=1
+Environment=BHASHINI_ALLOW_REGISTRATION=0
+ExecStart=/bin/bash /opt/multi-file-format-translator/backend/start_backend.sh
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

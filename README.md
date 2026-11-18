@@ -336,6 +336,13 @@ Body fields:
 
 ---
 
+## Deploying
+
+See [`docs/DEPLOY.md`](docs/DEPLOY.md): `bash frontend/build.sh` builds the UI, `bash backend/start_backend.sh`
+serves the API and the UI on one port. Sample nginx and systemd files are in `docs/deploy/`.
+
+---
+
 ## Project layout
 
 Only three folders are deployed to a server; everything else is repo-only.

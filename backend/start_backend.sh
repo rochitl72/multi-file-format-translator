@@ -8,7 +8,10 @@
 #   BHASHINI_IIITH_ONEMT_DIR   model "…/model_onemtbig/1" folder
 #   BHASHINI_STORAGE_ROOT      per-user files        (default: <repo>/db/storage)
 #   DATABASE_URL               database              (default: local Postgres in db/postgres)
-#   BACKEND_PORT               port                  (default: 8001)
+#   BACKEND_HOST / BACKEND_PORT  bind address / port  (default: 127.0.0.1 / 8001)
+#   BHASHINI_FRONTEND_DIST     built UI to serve     (default: <repo>/frontend/dist)
+#   BHASHINI_COOKIE_SECURE=1   set when the site is served over HTTPS
+#   BHASHINI_ALLOW_REGISTRATION=0  close public sign-up
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -28,4 +31,7 @@ echo "model:    $BHASHINI_IIITH_ONEMT_DIR"
 echo "storage:  $BHASHINI_STORAGE_ROOT"
 echo "database: ${DATABASE_URL%%\?*}"
 cd "$ROOT/backend"
-exec uvicorn app:app --host 127.0.0.1 --port "${BACKEND_PORT:-8001}"
+# One worker on purpose: the job queue and the loaded model live in this process.
+# --proxy-headers lets login throttling and audit logs see the real client IP behind nginx.
+exec uvicorn app:app --host "${BACKEND_HOST:-127.0.0.1}" --port "${BACKEND_PORT:-8001}" \
+  --workers 1 --proxy-headers --forwarded-allow-ips "${FORWARDED_ALLOW_IPS:-127.0.0.1}"

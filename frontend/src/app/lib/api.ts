@@ -144,18 +144,16 @@ function trimTrailingSlashes(s: string) {
 /**
  * Base URL for API requests (no trailing slash).
  * In Vite dev, default to same-origin (`""`) so `/api/...` is proxied (see `vite.config.ts`) — no CORS.
- * For production or `vite preview` against a remote API, set `VITE_API_BASE_URL` at build time.
- * Fallback is direct localhost API (local static builds without a proxy).
+ * Production builds are also same-origin: the backend (or a reverse proxy) serves the UI and /api
+ * from one address. Only set `VITE_API_BASE_URL` at build time if the API lives on another origin.
  */
 export function apiBaseUrl() {
   const explicit = import.meta.env.VITE_API_BASE_URL;
   if (typeof explicit === "string" && explicit.trim() !== "") {
     return trimTrailingSlashes(explicit.trim());
   }
-  if (import.meta.env.DEV) {
-    return "";
-  }
-  return "http://127.0.0.1:8001";
+  // Same origin in dev (Vite proxy) and in production (backend or reverse proxy serves both).
+  return "";
 }
 
 async function sleep(ms: number) {

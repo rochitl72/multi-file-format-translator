@@ -848,3 +848,10 @@ def admin_audit(limit: int = 100, _admin: dict = Depends(auth.require_admin)):
             select(db.audit_log).order_by(db.audit_log.c.id.desc()).limit(max(1, min(int(limit), 500)))
         ).mappings().all()
     return {"events": [dict(r) for r in rows]}
+
+
+# Serve the built UI (frontend/dist) from this process when it exists. Registered
+# last so every /api route above keeps priority.
+from backend.server import spa as _spa  # noqa: E402
+
+_spa.mount_frontend(app, Path(os.environ.get("BHASHINI_FRONTEND_DIST", ROOT / "frontend" / "dist")))
