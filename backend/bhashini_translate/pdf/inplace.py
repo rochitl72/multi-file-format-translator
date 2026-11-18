@@ -617,7 +617,12 @@ def rebuild(translated: list[str], context: dict[str, Any]) -> bytes:
         for item, tr in zip(plan, translated):
             by_page.setdefault(int(item["page"]), []).append((item, tr))
 
-        for page_idx in range(len(doc)):
+        from bhashini_translate import progress
+
+        n_pages = len(doc)
+        progress.tick("rebuild", 0, n_pages)
+        for page_idx in range(n_pages):
+            progress.tick("rebuild", page_idx + 1, n_pages)
             items = by_page.get(page_idx)
             if not items:
                 continue
@@ -661,6 +666,8 @@ def rebuild(translated: list[str], context: dict[str, Any]) -> bytes:
                     v_center=bool(item.get("v_center")),
                 )
 
+        progress.finish("rebuild")
+        progress.start("save")
         return save_compact(doc)
     finally:
         doc.close()

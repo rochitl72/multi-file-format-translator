@@ -140,22 +140,48 @@ def translate_file(
 ) -> dict[str, str]:
     """Translate `input_path` into each `targets` language. Returns {tgt: path}."""
     handler = get_handler(input_path)
-    extract_kwargs = _extract_kwargs(
-        handler.name,
-        columns=columns,
-        json_keys=json_keys,
-        pdf_opts=pdf_opts,
-        ocr=ocr,
-        ocr_lang=ocr_lang,
-        force_ocr=force_ocr,
-        src_lang=src,
-    )
+    is_pdf = handler.name == "pdf"
+    ek = dict(columns=columns, json_keys=json_keys, pdf_opts=pdf_opts, ocr=ocr, ocr_lang=ocr_lang, force_ocr=force_ocr)
+    extract_kwargs = _extract_kwargs(handler.name, src_lang=src, **ek)
+
+    verdict_done = False
+    if is_pdf and not extract_only:
+        # Cheap page profile first: it gives the page count, whether the PDF
+        # is scanned/damaged, and a text sample to check the language on.
+        from .pdf.profile import profile_pdf
+
+        progress.start("analyse")
+        prof = profile_pdf(input_path, src)
+        progress.set_pages(len(prof.pages))
+        if prof.use_ocr:
+            kind = "scanned or damaged text layer"
+        elif prof.corrupt_ratio >= 0.02:
+            kind = f"text layer {prof.corrupt_ratio:.0%} damaged"
+        else:
+            kind = "real text"
+        progress.finish("analyse", f"{len(prof.pages)} pages · {kind}")
+        if not prof.use_ocr and prof.sample_text:
+            progress.start("language")
+            verdict = langcheck.check_source([prof.sample_text], normalize_lang(src))
+            verdict_done = True
+            if verdict.action == "switch":
+                log.warning("Source language corrected %s -> %s: %s", src, verdict.src, verdict.notice)
+                progress.notice(verdict.notice or "")
+                old_src, src = src, verdict.src
+                extract_kwargs = _extract_kwargs(
+                    handler.name, src_lang=src, **{**ek, "ocr_lang": _switch_ocr_lang(ocr_lang, old_src, src)}
+                )
+            progress.finish("language", f"{_lang_name(src)}" + (" (corrected)" if verdict.action == "switch" else ""))
+    elif not extract_only:
+        progress.skip("analyse", "Only PDFs need analysing")
+        progress.skip("ocr", "Only PDFs use OCR")
 
     log.info("Extracting segments from %s ...", input_path)
-    progress.report("extract", 0, 1)
+    if not is_pdf:
+        progress.start("extract")  # PDF: the handler marks OCR / extract itself
     t0 = time.perf_counter()
     segments, ctx = handler.extract(input_path, **extract_kwargs)
-    progress.report("extract", 1, 1)
+    progress.finish("extract", f"{len(segments):,} segments")
     log.info("  %d segments extracted in %.2fs", len(segments), time.perf_counter() - t0)
 
     if extract_only:
@@ -166,39 +192,34 @@ def translate_file(
 
     src = normalize_lang(src)
 
-    # Wrong source language? Compare the text's script with the selected language.
-    verdict = langcheck.check_source(segments, src)
-    if verdict.action == "switch":
-        log.warning("Source language corrected %s -> %s: %s", src, verdict.src, verdict.notice)
-        progress.notice(verdict.notice or "")
-        src = verdict.src
-        ocr_lang_new = ocr_lang
-        if ocr_lang_new is None or ocr_lang_new == _safe_tess(normalize_lang(extract_kwargs.get("src_lang") or "en")):
-            ocr_lang_new = None  # let _extract_kwargs derive it from the corrected language
-        extract_kwargs = _extract_kwargs(
-            handler.name,
-            columns=columns,
-            json_keys=json_keys,
-            pdf_opts=pdf_opts,
-            ocr=ocr,
-            ocr_lang=ocr_lang_new,
-            force_ocr=force_ocr,
-            src_lang=src,
-        )
-        # The page profile can change with the right language (legacy-font -> OCR),
-        # so extract again before translating.
-        segments, ctx = handler.extract(input_path, **extract_kwargs)
+    if not verdict_done:
+        progress.start("language")
+        verdict = langcheck.check_source(segments, src)
+        if verdict.action == "switch":
+            log.warning("Source language corrected %s -> %s: %s", src, verdict.src, verdict.notice)
+            progress.notice(verdict.notice or "")
+            old_src = src
+            src = verdict.src
+            extract_kwargs = _extract_kwargs(
+                handler.name, src_lang=src, **{**ek, "ocr_lang": _switch_ocr_lang(ocr_lang, old_src, src)}
+            )
+            # The page profile can change with the right language (legacy font -> OCR).
+            segments, ctx = handler.extract(input_path, **extract_kwargs)
+        progress.finish("language", _lang_name(src) + (" (corrected)" if verdict.action == "switch" else ""))
 
     written: dict[str, str] = {}
     for tgt_raw in targets:
         tgt = normalize_lang(tgt_raw)
         log.info("Translating %s -> %s ...", src, tgt)
         t1 = time.perf_counter()
+        progress.start("translate", total=len(segments))
         translated = translator.translate(segments, src=src, tgt=tgt)
+        progress.finish("translate", f"{len(translated):,} segments")
         log.info("  %d segments in %.2fs", len(translated), time.perf_counter() - t1)
 
         # PDF rebuild mutates `ctx`; always take a fresh extract for this language.
         _, ctx_for_lang = handler.extract(input_path, **extract_kwargs)
+        progress.finish("extract")
 
         # Handlers with `needs_target_lang` (PDF) choose fonts / RTL using this.
         if handler.needs_target_lang and isinstance(ctx_for_lang, dict):
@@ -206,9 +227,10 @@ def translate_file(
             if pdf_opts:
                 ctx_for_lang.update(pdf_opts)
 
-        progress.report("rebuild", 0, 1)
+        progress.start("rebuild")
         body = handler.rebuild(translated, ctx_for_lang)
-        progress.report("rebuild", 1, 1)
+        progress.finish("rebuild")
+        progress.start("save")
 
         out_path = Path(out_dir) / tgt / rel_dir / Path(input_path).name
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -218,9 +240,27 @@ def translate_file(
         else:
             with open(out_path, "w", encoding="utf-8") as f:
                 f.write(body)
+        progress.finish("save", _human_size(len(body)))
         written[tgt] = str(out_path)
         log.info("  wrote %s", out_path)
     return written
+
+
+def _lang_name(iso: str) -> str:
+    from .languages import ENGLISH, SCHEDULED_LANGUAGES
+
+    return dict([(ENGLISH[0], ENGLISH[1])] + [(i, n) for i, n, _ in SCHEDULED_LANGUAGES]).get(normalize_lang(iso), iso)
+
+
+def _human_size(n: int) -> str:
+    return f"{n / 1_048_576:.1f} MB" if n >= 1_048_576 else f"{max(1, n // 1024)} KB"
+
+
+def _switch_ocr_lang(ocr_lang: str | None, old_src: str, new_src: str) -> str | None:
+    """Keep an explicit OCR language; replace the one derived from the old source language."""
+    if ocr_lang is None or ocr_lang == _safe_tess(normalize_lang(old_src)):
+        return None  # derive from the corrected language
+    return ocr_lang
 
 
 # ---------------------------------------------------------------------------

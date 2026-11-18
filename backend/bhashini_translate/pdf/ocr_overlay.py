@@ -669,9 +669,14 @@ def _get_page_layouts(path: str, ocr_lang: str) -> list[dict[str, Any]]:
 
     doc = fitz.open(path)
     try:
+        from bhashini_translate import progress
+
         pages_layout: list[dict[str, Any]] = []
-        for page in doc:
+        n_pages = len(doc)
+        progress.tick("ocr", 0, n_pages)
+        for i, page in enumerate(doc, start=1):
             pages_layout.append(_ocr_page_layout(page, ocr_lang))
+            progress.tick("ocr", i, n_pages)
     finally:
         doc.close()
 
@@ -867,7 +872,11 @@ def rebuild(translated: list[str], context: dict[str, Any]) -> bytes:
     src_doc = fitz.open(src_path)
     out = fitz.open()
     try:
+        from bhashini_translate import progress
+
+        progress.tick("rebuild", 0, n_pages)
         for page_idx in range(n_pages):
+            progress.tick("rebuild", page_idx + 1, n_pages)
             src_page = src_doc[page_idx]
             rect = src_page.rect
             mat = fitz.Matrix(_RENDER_SCALE, _RENDER_SCALE)
@@ -997,6 +1006,8 @@ def rebuild(translated: list[str], context: dict[str, Any]) -> bytes:
 
         from .inplace import save_compact
 
+        progress.finish("rebuild")
+        progress.start("save")
         return save_compact(out)
     finally:
         src_doc.close()

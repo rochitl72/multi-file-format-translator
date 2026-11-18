@@ -50,6 +50,7 @@ class Profile:
     reason: str
     pages: list[PageProfile] = field(default_factory=list)
     corrupt_ratio: float = 0.0  # share of source-script words containing impossible characters
+    sample_text: str = ""  # text of the first pages, for the language check
 
     @property
     def use_ocr(self) -> bool:
@@ -139,6 +140,7 @@ def profile_pdf(path: str, src_lang: str | None = None) -> Profile:
 
     if not pages:
         return Profile("empty", "document has no pages", pages)
+    sample_text = "\n".join(sample)
 
     text_pages = [p for p in pages if p.has_text]
     scanned = [p for p in pages if not p.has_text and p.image_dominated]
@@ -163,5 +165,6 @@ def profile_pdf(path: str, src_lang: str | None = None) -> Profile:
             f"{ratio:.0%} of the {script} words contain damaged characters (broken font map); OCR needed",
             pages,
             corrupt_ratio=ratio,
+            sample_text=sample_text,
         )
-    return Profile("digital", "pages contain real text", pages, corrupt_ratio=ratio)
+    return Profile("digital", "pages contain real text", pages, corrupt_ratio=ratio, sample_text=sample_text)

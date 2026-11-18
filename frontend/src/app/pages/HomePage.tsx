@@ -9,7 +9,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import logo from '../../imports/logo.png';
 import { apiBaseUrl, translateFile, UnauthorizedError } from '../lib/api';
 import type { TranslateProgress } from '../lib/api';
-import { progressLabel, translationProgressPercent, type ProgressPhase } from '../lib/translationProgress';
+import type { ProgressPhase } from '../lib/translationProgress';
+import { JobProgress, type JobProgressSnapshot } from '../components/JobProgress';
 import { useAuth } from '../lib/auth';
 import { RecentJobs } from '../components/RecentJobs';
 import type { ViewLocationState } from './ViewPage';
@@ -26,6 +27,7 @@ export default function HomePage() {
     progress_pct?: number;
     stage?: string | null;
     notice?: string | null;
+    progress?: JobProgressSnapshot | null;
   }>({});
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fromLang, setFromLang] = useState('en');
@@ -75,9 +77,6 @@ export default function HomePage() {
 
   const isPdf = selectedFile?.name?.toLowerCase().endsWith('.pdf') ?? false;
 
-  const progressPercent = translationProgressPercent(progressPhase, pollMeta);
-  const statusLabel = progressLabel(progressPhase, pollMeta);
-
   function onTranslateProgress(p: TranslateProgress) {
     if (p.phase === 'created') {
       setProgressPhase('created');
@@ -91,6 +90,7 @@ export default function HomePage() {
         progress_pct: p.progress_pct,
         stage: p.stage,
         notice: p.notice,
+        progress: p.progress,
       });
     }
   }
@@ -318,41 +318,7 @@ export default function HomePage() {
                   {isBusy ? 'Translating…' : 'Translate'}
                 </Button>
 
-                <div
-                  className="bg-slate-900/50 rounded-lg p-4 border border-blue-700/30"
-                  role="progressbar"
-                  aria-label="Translation progress"
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={Math.round(progressPercent)}
-                  aria-valuetext={`${Math.round(progressPercent)}% — ${statusLabel}`}
-                >
-                  <div className="flex items-center justify-between gap-3 mb-2">
-                    <span className="text-blue-200 text-sm font-medium">{statusLabel}</span>
-                    <span className="text-white text-xl tabular-nums shrink-0">
-                      {progressPhase === 'idle' || progressPhase === 'error' ? '—' : `${Math.round(progressPercent)}%`}
-                    </span>
-                  </div>
-                  <div className="h-3 bg-slate-800 rounded-full overflow-hidden">
-                    <motion.div
-                      className={
-                        'h-full ' +
-                        (progressPhase === 'error'
-                          ? 'bg-red-500'
-                          : 'bg-gradient-to-r from-blue-500 to-sky-400')
-                      }
-                      initial={false}
-                      animate={{ width: `${progressPhase === 'error' ? 100 : progressPercent}%` }}
-                      transition={{ type: 'spring', stiffness: 120, damping: 20 }}
-                    />
-                  </div>
-                </div>
-
-                {pollMeta.notice && (
-                  <p role="status" className="rounded-lg border border-amber-500/40 bg-amber-900/20 px-3 py-2 text-xs text-amber-200 break-words">
-                    {pollMeta.notice}
-                  </p>
-                )}
+                <JobProgress snapshot={pollMeta.progress ?? null} phase={progressPhase} />
 
                 <div className="grid grid-cols-1 gap-3 mt-2">
                   <div className="bg-blue-900/20 rounded-lg p-3 border border-blue-700/30">

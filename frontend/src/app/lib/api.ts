@@ -1,3 +1,4 @@
+import type { JobProgressSnapshot } from '../components/JobProgress';
 export type ModelSize = "onemtbig";
 
 /** PDF-only job options (ignored for other formats on the server). */
@@ -94,6 +95,7 @@ export type JobSummary = {
   download_url?: string | null;
   error?: string | null;
   notice?: string | null;
+  progress?: JobProgressSnapshot | null;
 };
 
 /** The signed-in user's own jobs, newest first. */
@@ -131,6 +133,8 @@ export type TranslateProgress =
       stage?: string | null;
       /** e.g. "source language corrected to Tamil" */
       notice?: string | null;
+      /** Stage-by-stage state (see backend progress.Tracker). */
+      progress?: JobProgressSnapshot | null;
     };
 
 function trimTrailingSlashes(s: string) {
@@ -215,6 +219,7 @@ export async function translateFile(
       progress_pct: s.progress_pct,
       stage: s.stage,
       notice: s.notice,
+      progress: s.progress,
     });
     if (s.status === "failed") {
       throw new Error(s.error || "Job failed");

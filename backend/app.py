@@ -133,6 +133,7 @@ class JobStatusResponse(BaseModel):
     progress_pct: float = 0.0
     stage: Optional[str] = None
     notice: Optional[str] = None
+    progress: Optional[dict[str, Any]] = None
     out_path: Optional[str] = None
     download_url: Optional[str] = None
     error: Optional[str] = None
@@ -281,6 +282,19 @@ async def _job_worker():
             _job_queue.task_done()
 
 
+def _progress_for_row(row: Any, queue_position: Optional[int]) -> dict[str, Any]:
+    raw = row["progress_json"]
+    if raw:
+        try:
+            snap = json.loads(raw)
+            if row["status"] == "queued":  # re-queued after a restart: stale snapshot
+                return _progress.default_snapshot("queued", queue_position)
+            return snap
+        except ValueError:
+            pass
+    return _progress.default_snapshot(row["status"], queue_position)
+
+
 def _job_row_to_status(row: Any) -> JobStatusResponse:
     out_path = row["output_path"]
     download_url = f"/api/jobs/{row['id']}/download" if out_path else None
@@ -321,6 +335,7 @@ def _job_row_to_status(row: Any) -> JobStatusResponse:
         progress_pct=pct,
         stage=row["stage"],
         notice=row["notice"],
+        progress=_progress_for_row(row, queue_position),
         # Never expose server paths to the browser.
         out_path=Path(out_path).name if out_path else None,
         download_url=download_url,
@@ -459,23 +474,23 @@ def _update_job(job_id: str, **fields) -> None:
 
 
 class _ProgressWriter:
-    """Persist pipeline progress for one job, throttled to ~2 writes/second."""
+    """Persist the job's stage snapshot, throttled to ~2 writes/second."""
 
     def __init__(self, job_id: str) -> None:
         self.job_id = job_id
         self._last_t = 0.0
-        self._last_stage: Optional[str] = None
-        self._last_pct = -1.0
+        self._last_sig: tuple = ()
 
-    def __call__(self, stage: str, done: int, total: int) -> None:
-        pct = round(_progress.percent(stage, done, total), 1)
+    def __call__(self, tracker: "_progress.Tracker", force: bool = False) -> None:
+        cur = tracker.current_key()
+        sig = (cur, tuple(st["state"] for st in tracker.stages.values()))
         now = time.monotonic()
-        stage_changed = stage != self._last_stage
-        if not stage_changed and (now - self._last_t < 0.5 or pct <= self._last_pct):
+        if not force and sig == self._last_sig and now - self._last_t < 0.5:
             return
-        self._last_t, self._last_stage, self._last_pct = now, stage, max(pct, self._last_pct)
+        self._last_t, self._last_sig = now, sig
+        snap = tracker.snapshot()
         try:
-            _update_job(self.job_id, progress_pct=max(pct, 0.0), stage=stage)
+            _update_job(self.job_id, progress_pct=snap["pct"], stage=cur, progress_json=json.dumps(snap))
         except Exception:
             log.exception("progress write failed for job %s", self.job_id)
 
@@ -491,7 +506,7 @@ def _run_translation_job(job_id: str) -> None:
         _update_job(job_id, status="failed", error="Job has no owner (created before accounts existed).")
         return
 
-    _update_job(job_id, status="running", error=None, progress_pct=0.0, stage="extract", notice=None)
+    _update_job(job_id, status="running", error=None, progress_pct=0.0, stage=None, notice=None, progress_json=None)
     t0 = time.perf_counter()
 
     # Per-job log file inside the owner's own ``3) log/`` folder: every log
@@ -515,6 +530,10 @@ def _run_translation_job(job_id: str) -> None:
 
     src = row["src_lang"]
     tgt = row["tgt_lang"]
+    writer = _ProgressWriter(job_id)
+    tracker = _progress.Tracker(on_change=writer)
+    tracker.mark_done("queued", t_ms=int(max(0.0, time.time() - float(row["created_at"])) * 1000))
+    writer(tracker, force=True)
     try:
         input_path = storage.resolve(row["input_path"])
         out_dir = dirs["output"] / job_id
@@ -543,7 +562,7 @@ def _run_translation_job(job_id: str) -> None:
             except Exception:
                 log.exception("notice write failed for job %s", job_id)
 
-        with _progress.listen(_ProgressWriter(job_id), _save_notice):
+        with _progress.track(tracker), _progress.listen(lambda *_a: None, _save_notice):
             written = translate_file(
                 input_path=str(input_path),
                 out_dir=str(out_dir),
@@ -556,6 +575,8 @@ def _run_translation_job(job_id: str) -> None:
                 force_ocr=force_ocr,
             )
         out_path = written[tgt]
+        tracker.complete()
+        writer(tracker, force=True)
         t_ms = int((time.perf_counter() - t0) * 1000)
         job_log.info("job=%s succeeded total_ms=%d output=%s", job_id, t_ms, out_path)
         _update_job(
@@ -575,6 +596,8 @@ def _run_translation_job(job_id: str) -> None:
     except Exception as e:
         t_ms = int((time.perf_counter() - t0) * 1000)
         job_log.exception("job=%s failed after total_ms=%d", job_id, t_ms)
+        tracker.fail(str(e))
+        writer(tracker, force=True)
         _update_job(job_id, status="failed", error=str(e), t_ms=t_ms)
         audit.record("job.failed", user_id=user_id, job_id=job_id, t_ms=t_ms, error=str(e)[:500])
         try:

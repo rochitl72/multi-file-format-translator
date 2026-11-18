@@ -49,14 +49,21 @@ class PdfHandler(BaseHandler):
         **opts,
     ):
         # Step 1: Import lazily so CLI/API startup does not load fitz unless PDF is used.
+        from bhashini_translate import progress
+
         from . import inplace, ocr_overlay
+
+        def _ocr(**kw):
+            progress.start("ocr")
+            out = ocr_overlay.extract(path, ocr=True, force_ocr=True, ocr_lang=ocr_lang, **kw)
+            progress.finish("ocr")
+            progress.start("extract")
+            return out
 
         # Step 2: Explicit force (API/CLI only; the UI no longer offers it).
         if force_ocr:
             log.info("PDF: force_ocr set; using layout-preserving OCR overlay path.")
-            return ocr_overlay.extract(
-                path, ocr=True, force_ocr=True, ocr_lang=ocr_lang, **opts
-            )
+            return _ocr(**opts)
 
         # Step 3: Profile the pages and route automatically. ``ocr=False`` is
         # honoured as "never OCR" for callers that pass it explicitly.
@@ -67,8 +74,6 @@ class PdfHandler(BaseHandler):
         if prof.use_ocr and prof.corrupt_ratio and ocr and not self._ocr_pack_installed(src_lang, ocr_lang):
             # Damaged text layer but no OCR language pack to fall back on: keep the
             # digital text rather than failing the job, and say so.
-            from bhashini_translate import progress
-
             progress.notice(
                 f"About {prof.corrupt_ratio:.0%} of the words in this PDF's text layer are damaged "
                 "(broken font), so some words may be mistranslated."
@@ -76,10 +81,10 @@ class PdfHandler(BaseHandler):
             prof = type(prof)("digital", "damaged text layer, no OCR pack installed", prof.pages, prof.corrupt_ratio)
         if prof.use_ocr and ocr:
             log.info("PDF: OCR overlay chosen automatically (%s).", prof.reason)
-            segs, ctx = ocr_overlay.extract(
-                path, ocr=True, force_ocr=True, ocr_lang=ocr_lang, **opts
-            )
+            segs, ctx = _ocr(**opts)
         else:
+            progress.skip("ocr", "PDF has real text" if not prof.use_ocr else "OCR not available for this language")
+            progress.start("extract")
             segs, ctx = inplace.extract(path, **opts)
         if isinstance(ctx, dict):
             ctx["profile"] = prof.summary()

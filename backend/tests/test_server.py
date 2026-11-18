@@ -279,3 +279,16 @@ def test_migration_renames_legacy_folder_and_job_paths(client):
     root = storage.user_root(uid)
     assert root.name.endswith(uid[:8]) and root.is_dir() and not legacy.exists()
     assert client.get(f"/api/jobs/{job_id}/download").text == "TRANSLATED:hi"
+
+
+def test_job_status_exposes_stage_progress(client):
+    _register(client)
+    job_id = client.post("/api/jobs", files={"file": ("n.txt", b"hello")}, data={"to": "ta", "src": "en"}).json()["job_id"]
+    s = _wait(client, job_id)
+    prog = s["progress"]
+    keys = [st["key"] for st in prog["stages"]]
+    assert keys == ["queued", "analyse", "language", "ocr", "extract", "translate", "rebuild", "save"]
+    assert prog["pct"] == 100.0
+    by = {st["key"]: st for st in prog["stages"]}
+    assert by["queued"]["state"] == "done" and by["translate"]["state"] == "done"
+    assert by["ocr"]["state"] == "skipped"  # never needed -> says so

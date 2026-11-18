@@ -101,6 +101,7 @@ jobs = Table(
     Column("progress_pct", Float, nullable=False, default=0.0),
     Column("stage", String(32)),
     Column("notice", Text),  # human-readable remark, e.g. source language corrected
+    Column("progress_json", Text),  # stage-by-stage snapshot for the UI (see progress.Tracker)
     Index("idx_jobs_user_created", "user_id", "created_at"),
     Index("idx_jobs_dedupe", "user_id", "input_hash", "src_lang", "tgt_lang", "status"),
 )
@@ -186,7 +187,7 @@ def _upgrade_users_table(engine: Engine) -> None:
 
     wanted = {
         "users": (("username", "VARCHAR(32)", True), ("folder", "VARCHAR(80)", True)),
-        "jobs": (("notice", "TEXT", False),),
+        "jobs": (("notice", "TEXT", False), ("progress_json", "TEXT", False)),
     }
     insp = inspect(engine)
     with engine.begin() as con:
