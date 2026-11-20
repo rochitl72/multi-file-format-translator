@@ -105,7 +105,8 @@ _self_check_result: dict[str, Any] | None = None
 def _init_dirs() -> None:
     STORAGE_ROOT.mkdir(parents=True, exist_ok=True)
     SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
-    storage.USERS_DIR.mkdir(parents=True, exist_ok=True)
+    for root in {STORAGE_ROOT, storage.INPUT_ROOT, storage.OUTPUT_ROOT, storage.LOG_ROOT}:
+        (root / "users").mkdir(parents=True, exist_ok=True)
 
 
 def _init_db() -> None:

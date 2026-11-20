@@ -2,16 +2,18 @@
 
 ::
 
-    <STORAGE_ROOT>/users/<username>-<first 8 chars of user id>/
-        1) input/    original uploads
-        2) output/   translated, layout-preserved files (one sub-folder per job)
-        3) log/      per-job logs + execution_log.jsonl (that user's sessions only)
+    <INPUT_ROOT> /users/<username>-<first 8 chars of user id>/1) input/    original uploads
+    <OUTPUT_ROOT>/users/<username>-<first 8 chars of user id>/2) output/   translated files (one sub-folder per job)
+    <LOG_ROOT>   /users/<username>-<first 8 chars of user id>/3) log/      per-job logs + execution_log.jsonl
+
+By default the three roots are all ``STORAGE_ROOT``; set ``INPUT_ROOT``, ``OUTPUT_ROOT`` and
+``LOG_ROOT`` (``db/dbconfig.env``) to route each kind to its own disk or share.
 
 The folder name is chosen once, at registration, from the validated username
 plus a slice of the immutable user id (so it is readable *and* unique) and is
 stored in ``users.folder``; it never changes afterwards. Every path that reaches disk goes through
-:func:`resolve`, which refuses anything that escapes ``STORAGE_ROOT``.
-The database stores paths *relative* to ``STORAGE_ROOT``.
+:func:`resolve`, which refuses anything that escapes its root. The database stores
+paths relative to the root of their kind, so moving a root never needs a database change.
 """
 from __future__ import annotations
 
@@ -25,7 +27,7 @@ from pathlib import Path
 from sqlalchemy import select, update
 
 from . import db
-from .db import STORAGE_ROOT
+from .db import INPUT_ROOT, LOG_ROOT, OUTPUT_ROOT, STORAGE_ROOT
 
 log = logging.getLogger("bhashini.storage")
 
@@ -90,12 +92,13 @@ def migrate_user_folders() -> int:
         uname = r["username"] or suggest_username(r["email"], taken)
         taken.add(uname)
         folder = folder_name(uname, uid)
-        old, new = USERS_DIR / uid, USERS_DIR / folder
         try:
-            if old.exists() and not new.exists():
-                old.rename(new)
+            for root in {STORAGE_ROOT, INPUT_ROOT, OUTPUT_ROOT, LOG_ROOT}:
+                old, new = root / "users" / uid, root / "users" / folder
+                if old.exists() and not new.exists():
+                    old.rename(new)
         except OSError:
-            log.exception("could not rename %s -> %s; leaving user %s unmigrated", old, new, uid)
+            log.exception("could not rename the folders of user %s; leaving it unmigrated", uid)
             continue
         with db.begin() as con:
             con.execute(update(db.users).where(db.users.c.id == uid).values(username=uname, folder=folder))
@@ -115,13 +118,24 @@ def migrate_user_folders() -> int:
     return done
 
 
+def _roots() -> dict[str, Path]:
+    """Kind-folder name -> root it lives under (module globals, so tests can re-route them)."""
+    return {INPUT_NAME: INPUT_ROOT, OUTPUT_NAME: OUTPUT_ROOT, LOG_NAME: LOG_ROOT}
+
+
+def _root_for(parts: tuple[str, ...]) -> Path:
+    if len(parts) >= 3 and parts[0] == "users":
+        return _roots().get(parts[2], STORAGE_ROOT)
+    return STORAGE_ROOT
+
+
 def user_dirs(user_id: str) -> dict[str, Path]:
     """Create (idempotently) and return the three sub-folders for a user."""
-    root = user_root(user_id)
+    folder = folder_for(user_id)
     dirs = {
-        "input": root / INPUT_NAME,
-        "output": root / OUTPUT_NAME,
-        "log": root / LOG_NAME,
+        "input": INPUT_ROOT / "users" / folder / INPUT_NAME,
+        "output": OUTPUT_ROOT / "users" / folder / OUTPUT_NAME,
+        "log": LOG_ROOT / "users" / folder / LOG_NAME,
     }
     for d in dirs.values():
         d.mkdir(parents=True, exist_ok=True)
@@ -133,8 +147,8 @@ def user_dirs(user_id: str) -> dict[str, Path]:
 
 
 def resolve(rel: str | os.PathLike) -> Path:
-    """Resolve a STORAGE_ROOT-relative path; raise if it would leave the root."""
-    base = STORAGE_ROOT.resolve()
+    """Resolve a stored relative path under the root of its kind; raise if it would leave it."""
+    base = _root_for(Path(rel).parts).resolve()
     p = (base / rel).resolve()
     if p != base and base not in p.parents:
         raise ValueError("path escapes storage root")
@@ -142,12 +156,15 @@ def resolve(rel: str | os.PathLike) -> Path:
 
 
 def to_rel(path: str | os.PathLike) -> str:
-    """Absolute path under STORAGE_ROOT -> relative string for the database."""
-    base = STORAGE_ROOT.resolve()
+    """Absolute path under one of the roots -> relative string for the database."""
     p = Path(path).resolve()
-    if base not in p.parents:
-        raise ValueError("path is outside storage root")
-    return p.relative_to(base).as_posix()
+    for root in (INPUT_ROOT, OUTPUT_ROOT, LOG_ROOT, STORAGE_ROOT):
+        base = root.resolve()
+        if base in p.parents:
+            rel = p.relative_to(base)
+            if _root_for(rel.parts).resolve() == base:
+                return rel.as_posix()
+    raise ValueError("path is outside storage root")
 
 
 def append_execution_log(user_id: str, record: dict) -> None:

@@ -47,8 +47,26 @@ from sqlalchemy import (
 )
 from sqlalchemy.engine import Connection, Engine
 
+from . import config as _config
+
+_config.load()  # db/dbconfig.env, if present (real environment variables still win)
+
 ROOT = Path(__file__).resolve().parents[2]
-STORAGE_ROOT = Path(os.environ.get("BHASHINI_STORAGE_ROOT", ROOT / "db" / "storage"))
+
+
+def _path_setting(*names: str, default: Path | None = None) -> Path | None:
+    for n in names:
+        v = os.environ.get(n, "").strip()
+        if v:
+            return Path(v).expanduser()
+    return default
+
+
+STORAGE_ROOT = _path_setting("STORAGE_ROOT", "BHASHINI_STORAGE_ROOT", default=ROOT / "db" / "storage")
+# Originals, translated files and logs can each be routed to a different disk or share.
+INPUT_ROOT = _path_setting("INPUT_ROOT", default=STORAGE_ROOT)
+OUTPUT_ROOT = _path_setting("OUTPUT_ROOT", default=STORAGE_ROOT)
+LOG_ROOT = _path_setting("LOG_ROOT", default=STORAGE_ROOT)
 
 metadata = MetaData()
 
@@ -131,6 +149,19 @@ def database_url() -> str:
         elif url.startswith("postgresql://"):
             url = "postgresql+psycopg://" + url[len("postgresql://"):]
         return url
+    host = os.environ.get("DB_HOST", "").strip()
+    if host:
+        from urllib.parse import quote, urlencode
+
+        user = quote(os.environ.get("DB_USER", "postgres"), safe="")
+        pw = os.environ.get("DB_PASSWORD", "")
+        auth = f"{user}:{quote(pw, safe='')}" if pw else user
+        name = quote(os.environ.get("DB_NAME", "translator"), safe="")
+        query = {"sslmode": os.environ["DB_SSLMODE"]} if os.environ.get("DB_SSLMODE") else {}
+        return (
+            f"postgresql+psycopg://{auth}@{host}:{os.environ.get('DB_PORT', '5432') or '5432'}/{name}"
+            + (f"?{urlencode(query)}" if query else "")
+        )
     path = sqlite_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     return f"sqlite:///{path}"

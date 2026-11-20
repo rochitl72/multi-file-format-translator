@@ -42,7 +42,9 @@ exactly **one** worker: the job queue and the loaded model live inside the proce
 |---|---|---|
 | `DATABASE_URL` | local Postgres in `db/postgres` | e.g. `postgresql+psycopg://user:pass@host:5432/translator` |
 | `BHASHINI_IIITH_ONEMT_DIR` | `<MFT_HOME>/model/onemtbig/models/model_onemtbig/1` | model folder |
-| `BHASHINI_STORAGE_ROOT` | `db/storage` | per-user uploads, outputs and logs |
+| `STORAGE_ROOT` (alias `BHASHINI_STORAGE_ROOT`) | `db/storage` | base folder for per-user uploads, outputs and logs |
+| `INPUT_ROOT` / `OUTPUT_ROOT` / `LOG_ROOT` | `STORAGE_ROOT` | optional: put originals, translated files and logs on separate disks/shares |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_SSLMODE` | unset | external PostgreSQL, alternative to `DATABASE_URL` |
 | `BHASHINI_FRONTEND_DIST` | `frontend/dist` | built UI to serve |
 | `BACKEND_HOST` / `BACKEND_PORT` | `127.0.0.1` / `8001` | bind address / port |
 | `BHASHINI_COOKIE_SECURE` | `0` | **set to `1` when served over HTTPS** |
@@ -62,3 +64,32 @@ long-running requests. Then start the backend with `BHASHINI_COOKIE_SECURE=1`.
 - Update: pull the new code, `pip install -r backend/requirements.txt`, `bash frontend/build.sh`, restart.
   New database columns are added automatically at start.
 - Tests: `PYTHONPATH=.:backend pytest backend/tests`.
+
+
+## Database and storage config (`db/dbconfig.env`)
+
+All database and path settings live in one file. Copy the template and edit it:
+
+```bash
+cp db/dbconfig.example.env db/dbconfig.env
+nano db/dbconfig.env          # DB_HOST/DB_NAME/DB_USER/DB_PASSWORD, STORAGE_ROOT or INPUT/OUTPUT/LOG roots
+bash backend/start_backend.sh
+```
+
+`start_backend.sh` and the backend both read it; real environment variables override the file. When
+`DB_HOST` or `DATABASE_URL` is set the bundled Postgres is not started. Tables are created automatically
+on first start.
+
+### Restoring the handover dump on PostgreSQL 18
+
+```bash
+psql -U postgres -h 127.0.0.1 <<'SQL'
+CREATE ROLE translator_app LOGIN PASSWORD 'CHANGE_ME';
+CREATE DATABASE translator OWNER translator_app ENCODING 'UTF8';
+SQL
+psql -U translator_app -h 127.0.0.1 -d translator -v ON_ERROR_STOP=1 -f translator.sql
+# if a "\restrict" line errors:  sed -i '/^\\restrict\|^\\unrestrict/d' translator.sql
+mkdir -p /data/translator && tar -xzf translator_storage.tgz -C /data/translator   # then set STORAGE_ROOT
+```
+
+Verify checksums first with `sha256sum -c SHA256SUMS`. Note: sessions are not in the dump, so everyone signs in again.

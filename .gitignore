@@ -56,6 +56,7 @@ assets/
 frontend/.env
 
 # Runtime data (Postgres cluster, per-user files, backups, SQLite fallback)
+db/dbconfig.env
 db/postgres/
 db/storage/
 db/backups/
